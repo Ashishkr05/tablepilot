@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>TablePilot • Dinner service</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <div class="brand"><span>✳</span> TablePilot</div>
+        <div class="meta">AI Connect &nbsp; / &nbsp; Reservation sandbox</div>
+        <button id="reset" class="link">New sandbox</button>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <small>THE ORCHARD &nbsp; / &nbsp; DINNER SERVICE</small>
+          <h1>One table, <em>one receipt.</em></h1>
+          <p>
+            Try a booking, interrupt the reply and recover the original receipt.
+          </p>
+        </div>
+        <svg
+          viewBox="0 0 250 140"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+        >
+          <g transform="rotate(-12 120 70)">
+            <circle cx="120" cy="70" r="64" />
+            <circle cx="120" cy="70" r="56" />
+            <circle cx="120" cy="70" r="44" />
+            <path
+              d="M120 98 Q110 52 138 36 Q139 55 115 63 M118 82 Q94 78 90 55 Q112 57 118 82 M119 91 Q127 67 149 65 Q145 81 119 91 M35 119 V54 Q25 54 25 45 V16 M35 54 Q45 54 45 45 V16 M32 16 V45 M38 16 V45 M201 122 V19 Q186 40 192 72 H201"
+            />
+          </g>
+          <path d="M205 16v22m-11-11h22M235 62v14m-7-7h14" />
+        </svg>
+      </section>
+      <div class="grid">
+        <section class="card">
+          <div class="line">
+            <small>01 / BOOK A TABLE</small
+            ><span class="pill" id="modeLabel">Scripted</span>
+          </div>
+          <h2>Window seating</h2>
+          <p>One table per time slot · Up to four guests</p>
+          <div id="slots"></div>
+          <div class="row">
+            <label
+              >Party size<select id="guests">
+                <option value="1">1 guest</option>
+                <option value="2" selected>2 guests</option>
+                <option value="3">3 guests</option>
+                <option value="4">4 guests</option>
+              </select></label
+            >
+            <label
+              >Provider<select id="mode">
+                <option value="script">Scripted demo</option>
+                <option value="live">AI Wallet</option>
+              </select></label
+            >
+          </div>
+          <div id="wallet" hidden>
+            <button id="connect" class="alt">Connect AI Wallet</button
+            ><textarea
+              id="prompt"
+              maxlength="400"
+              aria-label="Ask your AI"
+              placeholder="Book a table for two at 19:00"
+            ></textarea>
+            <p id="stream"></p>
+          </div>
+          <label id="failure" hidden
+            ><input id="drop" type="checkbox" checked /> Interrupt the first
+            reply after commit</label
+          >
+          <button id="book" class="primary" disabled>Request booking →</button
+          ><button id="stop" hidden class="alt">Stop assistant</button>
+          <p id="note" role="status">Starting session…</p>
+          <div class="row">
+            <button class="alt" id="check">Check status</button
+            ><button class="alt" id="retry" disabled>Retry same intent</button>
+          </div>
+        </section>
+        <section class="card">
+          <div class="line">
+            <small>02 / SERVER RECORD</small
+            ><span class="pill" id="quota"></span>
+          </div>
+          <h2 id="state">Ready for service</h2>
+          <p id="hint">The server confirms every booking.</p>
+          <div class="stats">
+            <div><b id="attempts">–</b>Attempts</div>
+            <div><b id="active">–</b>Active</div>
+            <div><b id="units">–</b>Units</div>
+            <div><b id="replays">–</b>Replays</div>
+          </div>
+          <h3>Receipts</h3>
+          <div id="receipts"></div>
+          <h3>Recent attempts</h3>
+          <div id="events"></div>
+        </section>
+      </div>
+      <footer>
+        One unit per committed booking. Retries are free. Cancellations release
+        the table and keep the usage record. No real bookings or charges.
+      </footer>
+    </main>
+    <dialog>
+      <small>TOOL APPROVAL</small>
+      <h2 id="action"></h2>
+      <p id="details"></p>
+      <form method="dialog" class="row">
+        <button class="alt" value="decline">Decline</button
+        ><button value="approve" class="primary">Approve</button>
+      </form>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

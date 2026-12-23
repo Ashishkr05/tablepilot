@@ -1,0 +1,14 @@
+import { defineConfig } from "@playwright/test";
+export default defineConfig({
+  testDir: "e2e",
+  timeout: 15000,
+  use: {
+    baseURL: "http://127.0.0.1:4610",
+    launchOptions: { executablePath: process.env.CHROMIUM },
+  },
+  webServer: {
+    command: "node src/server.ts",
+    port: 4610,
+    env: { PORT: "4610", DB_PATH: ":memory:", FAULTS: "1" },
+  },
+});

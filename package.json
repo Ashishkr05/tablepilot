@@ -1,0 +1,23 @@
+{
+  "name": "tablepilot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "start": "node src/server.ts",
+    "check": "tsc --noEmit",
+    "build": "esbuild src/browser.ts --bundle --format=esm --outfile=public/app.js",
+    "e2e": "playwright test",
+    "lab": "node --env-file-if-exists=.env src/lab.ts"
+  },
+  "dependencies": {
+    "@tensorpass/aiconnect": "0.1.26"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "@types/node": "^24.19.5",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3"
+  }
+}

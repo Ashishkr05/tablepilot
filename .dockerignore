@@ -1,0 +1,7 @@
+node_modules/
+public/app.js
+*.sqlite*
+.env*
+test-results/
+playwright-report/
+.git

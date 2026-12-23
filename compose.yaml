@@ -1,0 +1,12 @@
+services:
+  tablepilot:
+    build: .
+    ports:
+      - "127.0.0.1:4607:4607"
+    environment:
+      FAULTS: "1"
+      PUBLIC_SITE_KEY: ${PUBLIC_SITE_KEY:-}
+    volumes:
+      - demo:/data
+volumes:
+  demo:
