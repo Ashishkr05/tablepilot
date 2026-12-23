@@ -101,6 +101,21 @@ test("guided demo asks for matching controls when typed booking details differ",
   await expect(page.locator("#attempts")).toHaveText("0");
 });
 
+test("guided demo rejects a party larger than the restaurant can seat", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#prompt").fill("Book for 5 at 19:00");
+  await page.locator("#book").click();
+
+  await expect(
+    page.locator("#conversation .assistant-line").last(),
+  ).toContainText("parties of one to four");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.locator("#units")).toHaveText("0");
+  await expect(page.locator("#attempts")).toHaveText("0");
+});
+
 test("guided demo understands evening time phrases without changing the selected booking", async ({
   page,
 }) => {

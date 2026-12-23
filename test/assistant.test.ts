@@ -60,6 +60,10 @@ test("guided request parsing distinguishes 12-hour time from party size", () => 
     slot: "19:00",
     guests: 2,
   });
+  assert.deepEqual(parseGuidedRequest("Book for 5 at 19:00"), {
+    slot: "19:00",
+    guests: 5,
+  });
   assert.deepEqual(parseGuidedRequest("Book a table at 8 pm for 2"), {
     slot: "20:00",
     guests: 2,

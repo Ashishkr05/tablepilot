@@ -95,6 +95,17 @@ export function scripted(
         if (result.name === "check_availability" && scenario === "book") {
           const request = String(messages[userIndex]?.content ?? "");
           const { slot: requestedTime, guests } = parseGuidedRequest(request);
+          if (guests !== undefined && guests > 4) {
+            return {
+              model: "guided-demo",
+              finishReason: "stop",
+              message: {
+                role: "assistant",
+                content:
+                  "The Orchard can seat parties of one to four. Please choose a smaller party size.",
+              },
+            };
+          }
           if (
             (requestedTime && requestedTime !== selection.slot) ||
             (guests !== undefined && guests !== selection.guests)
@@ -251,7 +262,9 @@ export function parseGuidedRequest(message: string): Partial<Selection> {
     slot = `${clock[1]!.padStart(2, "0")}:${clock[2]}`;
   }
 
-  const party = message.match(/\bfor\s+(one|two|three|four|[1-4])\b/i)?.[1];
+  const party = message.match(
+    /\bfor\s+(one|two|three|four|[1-9]\d*)(?!:\d{2}\b)\b/i,
+  )?.[1];
   const partySizes: Record<string, number> = {
     one: 1,
     two: 2,
