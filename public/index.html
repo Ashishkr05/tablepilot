@@ -3,122 +3,418 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>TablePilot • Dinner service</title>
+    <meta
+      name="description"
+      content="A thoughtful dinner reservation assistant, with an inspectable record of every booking operation."
+    />
+    <meta name="theme-color" content="#f3f0e8" />
+    <title>TablePilot — The Orchard</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <header>
-      <nav>
-        <div class="brand"><span>✳</span> TablePilot</div>
-        <div class="meta">AI Connect &nbsp; / &nbsp; Reservation sandbox</div>
-        <button id="reset" class="link">New sandbox</button>
+    <header class="site-header">
+      <a class="brand" href="#reserve" aria-label="TablePilot home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <path d="M6 10h20M9 10v13m14-13v13M5 23h22M12 5v5m8-5v5" />
+            <circle cx="16" cy="17" r="3" />
+          </svg>
+        </span>
+        <span>tablepilot</span>
+      </a>
+      <span class="header-location"
+        ><span class="status-dot"></span> THE ORCHARD · DINNER</span
+      >
+      <nav class="primary-nav" aria-label="Main navigation">
+        <button
+          id="tabReserve"
+          class="nav-tab active"
+          type="button"
+          aria-current="page"
+        >
+          Reserve
+        </button>
+        <button id="tabReliability" class="nav-tab" type="button">
+          Reliability lab
+        </button>
+        <button id="reset" class="nav-tab reset-tab" type="button">
+          New sandbox
+        </button>
       </nav>
     </header>
+
     <main>
-      <section class="hero">
-        <div>
-          <small>THE ORCHARD &nbsp; / &nbsp; DINNER SERVICE</small>
-          <h1>One table, <em>one receipt.</em></h1>
-          <p>
-            Try a booking, interrupt the reply and recover the original receipt.
-          </p>
+      <section id="reserveView" class="reserve-view">
+        <div class="welcome-grid">
+          <section class="welcome-copy" aria-labelledby="welcomeTitle">
+            <div class="eyebrow">
+              <span>LOWER EAST SIDE</span><span class="eyebrow-rule"></span
+              ><span>NEW YORK</span>
+            </div>
+            <h1 id="welcomeTitle">Make room<br />for <em>the evening.</em></h1>
+            <p class="welcome-lede">
+              A neighborhood table, a good glass, and one less thing to plan.
+              Tell us when you’d like to come.
+            </p>
+            <div
+              class="restaurant-art"
+              aria-label="Illustration of a set dinner table at The Orchard"
+            >
+              <svg
+                class="table-illustration"
+                viewBox="0 0 520 340"
+                role="img"
+                aria-labelledby="artTitle"
+              >
+                <title id="artTitle">An illustrated dinner setting</title>
+                <path
+                  class="art-window"
+                  d="M48 26h154v128H48zM59 38h64v104H59zm76 0h55v104h-55z"
+                />
+                <path
+                  class="art-branch"
+                  d="M20 163c67-15 112-28 168-80m-94 58c-8-33-22-48-45-54m76 14c5-29 19-48 39-61m-75 87c-29-2-51 2-70 18m81-34c20 7 35 20 42 41"
+                />
+                <path
+                  class="art-table"
+                  d="M84 203c54-24 164-24 220 0l-14 78c-63 21-130 21-192 0z"
+                />
+                <ellipse class="art-cloth" cx="194" cy="210" rx="89" ry="23" />
+                <ellipse class="art-plate" cx="193" cy="207" rx="47" ry="13" />
+                <ellipse
+                  class="art-plate-inner"
+                  cx="193"
+                  cy="207"
+                  rx="35"
+                  ry="9"
+                />
+                <path
+                  class="art-glass"
+                  d="M289 177h39l-6 28c-8 11-19 11-27 0zm19 39v26m-17 0h34m-75-63v61m-8-61h17"
+                />
+                <path
+                  class="art-chair"
+                  d="M112 282v35m36-34v34m-43-21h50m174-15v36m37-36v36m-45-21h52"
+                />
+                <path
+                  class="art-spark"
+                  d="M375 65v23m-11-11h23m56 95v17m-9-8h18"
+                />
+                <circle class="art-fruit" cx="375" cy="213" r="42" />
+                <path
+                  class="art-fruit-line"
+                  d="M375 170c1-21 12-28 28-27-5 14-14 21-28 21m-27 46c12 1 18 10 21 24m17-28c-9 10-11 21-9 34"
+                />
+                <path class="art-ground" d="M38 319h444" />
+              </svg>
+              <div class="art-caption">
+                <span>THE ORCHARD</span><span>WINDOW SEATING · 1—4 GUESTS</span>
+              </div>
+            </div>
+            <div class="welcome-footnote">
+              <span class="footnote-icon">i</span
+              ><span
+                >A fictional dinner service, built to make booking feel simple
+                and recovery feel dependable.</span
+              >
+            </div>
+          </section>
+
+          <section class="booking-card" aria-labelledby="bookingTitle">
+            <div class="card-topline">
+              <span>YOUR TABLE</span
+              ><span class="open-status"
+                ><span class="status-dot"></span> TAKING RESERVATIONS</span
+              >
+            </div>
+            <h2 id="bookingTitle">Find your evening.</h2>
+            <p class="card-intro">
+              Choose a time and party size, or ask the assistant to help.
+            </p>
+
+            <div class="booking-fields">
+              <fieldset class="time-field">
+                <legend><span>01</span> Choose a time</legend>
+                <div
+                  id="slots"
+                  class="time-options"
+                  aria-label="Available dinner times"
+                ></div>
+              </fieldset>
+              <div class="details-row">
+                <label class="select-label" for="guests"
+                  ><span>02</span> Party size
+                  <select id="guests" aria-label="Party size">
+                    <option value="1">1 guest</option>
+                    <option value="2" selected>2 guests</option>
+                    <option value="3">3 guests</option>
+                    <option value="4">4 guests</option>
+                  </select>
+                </label>
+                <label class="select-label provider-select" for="mode"
+                  ><span>ASSISTANT</span>
+                  <select id="mode" aria-label="Assistant mode">
+                    <option value="script">Guided demo</option>
+                    <option value="live">AI Connect</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <section
+              id="wallet"
+              class="connection-box"
+              hidden
+              aria-label="AI Connect account options"
+            >
+              <div class="connection-heading">
+                <span class="connection-symbol" aria-hidden="true">✳</span>
+                <div>
+                  <strong>AI Connect</strong
+                  ><span id="connectionStatus"
+                    >Checking available connections…</span
+                  >
+                </div>
+              </div>
+              <button id="connect" class="connection-main" type="button">
+                Connect AI Wallet
+              </button>
+              <div id="accounts" class="account-options"></div>
+              <p class="connection-footnote">
+                No extension is required for web sign-in. A configured public
+                site key also enables limited free answers where available.
+              </p>
+            </section>
+
+            <section class="assistant" aria-labelledby="assistantTitle">
+              <div class="assistant-heading">
+                <span class="assistant-avatar" aria-hidden="true">t.</span>
+                <div>
+                  <h3 id="assistantTitle">Your host, with a little help</h3>
+                  <p id="modeDescription">
+                    Guided demo · no account or extension needed
+                  </p>
+                </div>
+                <span class="assistant-live-dot" aria-hidden="true"></span>
+              </div>
+              <div
+                id="conversation"
+                class="conversation"
+                aria-live="polite"
+                aria-relevant="additions text"
+              >
+                <p class="chat-line assistant-line">
+                  Good evening. I can check our open times, tell you about the
+                  restaurant, or help reserve your table.
+                </p>
+              </div>
+              <div class="quick-prompts" aria-label="Try asking">
+                <button type="button" data-prompt="availability">
+                  What times are open?
+                </button>
+                <button type="button" data-prompt="restaurant">
+                  Tell me about The Orchard
+                </button>
+              </div>
+              <label class="visually-hidden" for="prompt"
+                >Ask the reservation assistant</label
+              >
+              <div class="composer">
+                <textarea
+                  id="prompt"
+                  rows="1"
+                  maxlength="400"
+                  placeholder="Ask about a table…"
+                  aria-label="Ask the reservation assistant"
+                ></textarea>
+                <button
+                  id="book"
+                  class="send-button"
+                  type="button"
+                  aria-label="Send message"
+                >
+                  <span>Send</span><span aria-hidden="true">↗</span>
+                </button>
+                <button id="stop" class="stop-button" type="button" hidden>
+                  Stop
+                </button>
+              </div>
+              <div class="assistant-meta">
+                <span>Reservations are only made after your approval.</span
+                ><span id="failure" hidden
+                  ><label class="failure-toggle"
+                    ><input id="drop" type="checkbox" checked /> Interrupt first
+                    reply</label
+                  ></span
+                >
+              </div>
+              <p id="note" class="live-note" role="status">
+                Starting your dinner service…
+              </p>
+            </section>
+
+            <div class="recovery-actions">
+              <button id="check" type="button" class="quiet-button">
+                <span aria-hidden="true">↻</span> Check status
+              </button>
+              <button id="retry" type="button" class="quiet-button" disabled>
+                <span aria-hidden="true">↗</span> Retry same intent
+              </button>
+            </div>
+            <p class="recovery-caption">
+              A missing reply doesn’t undo a reservation. Check the record
+              before deciding what to do next.
+            </p>
+          </section>
         </div>
-        <svg
-          viewBox="0 0 250 140"
-          aria-hidden="true"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-        >
-          <g transform="rotate(-12 120 70)">
-            <circle cx="120" cy="70" r="64" />
-            <circle cx="120" cy="70" r="56" />
-            <circle cx="120" cy="70" r="44" />
-            <path
-              d="M120 98 Q110 52 138 36 Q139 55 115 63 M118 82 Q94 78 90 55 Q112 57 118 82 M119 91 Q127 67 149 65 Q145 81 119 91 M35 119 V54 Q25 54 25 45 V16 M35 54 Q45 54 45 45 V16 M32 16 V45 M38 16 V45 M201 122 V19 Q186 40 192 72 H201"
-            />
-          </g>
-          <path d="M205 16v22m-11-11h22M235 62v14m-7-7h14" />
-        </svg>
+
+        <section class="reservation-record" aria-labelledby="recordTitle">
+          <div class="record-heading">
+            <div>
+              <div class="eyebrow compact">
+                <span>YOUR EVENING</span><span class="eyebrow-rule"></span
+                ><span>SERVER CONFIRMED</span>
+              </div>
+              <h2 id="recordTitle">Reservations</h2>
+            </div>
+            <div class="record-state">
+              <span class="record-state-mark" aria-hidden="true">✓</span>
+              <div>
+                <strong id="state">Starting service</strong
+                ><span id="hint">Your booking record will appear here.</span>
+              </div>
+              <span id="quota" class="quota-pill"></span>
+            </div>
+          </div>
+          <div id="receipts" class="reservation-list">
+            <p class="empty-record">
+              No reservations yet. Choose a time to get started.
+            </p>
+          </div>
+        </section>
       </section>
-      <div class="grid">
-        <section class="card">
-          <div class="line">
-            <small>01 / BOOK A TABLE</small
-            ><span class="pill" id="modeLabel">Scripted</span>
+
+      <section id="labView" class="lab-view" hidden aria-labelledby="labTitle">
+        <div class="lab-intro">
+          <div>
+            <div class="eyebrow">
+              <span>ENGINEERING NOTEBOOK</span><span class="eyebrow-rule"></span
+              ><span>LOCAL DEMONSTRATION</span>
+            </div>
+            <h1 id="labTitle">The operation<br /><em>behind the table.</em></h1>
+            <p>
+              See the server-side decision, usage ledger and recovery path that
+              keep a retry from becoming a second booking.
+            </p>
           </div>
-          <h2>Window seating</h2>
-          <p>One table per time slot · Up to four guests</p>
-          <div id="slots"></div>
-          <div class="row">
-            <label
-              >Party size<select id="guests">
-                <option value="1">1 guest</option>
-                <option value="2" selected>2 guests</option>
-                <option value="3">3 guests</option>
-                <option value="4">4 guests</option>
-              </select></label
-            >
-            <label
-              >Provider<select id="mode">
-                <option value="script">Scripted demo</option>
-                <option value="live">AI Wallet</option>
-              </select></label
-            >
+          <div class="lab-callout">
+            <span class="lab-callout-icon">↗</span>
+            <div>
+              <strong>One intent. One receipt.</strong
+              ><span
+                >The receipt and SQLite transaction are authoritative.
+                Conversation text is only presentation.</span
+              >
+            </div>
           </div>
-          <div id="wallet" hidden>
-            <button id="connect" class="alt">Connect AI Wallet</button
-            ><textarea
-              id="prompt"
-              maxlength="400"
-              aria-label="Ask your AI"
-              placeholder="Book a table for two at 19:00"
-            ></textarea>
-            <p id="stream"></p>
-          </div>
-          <label id="failure" hidden
-            ><input id="drop" type="checkbox" checked /> Interrupt the first
-            reply after commit</label
+        </div>
+        <div class="lab-grid">
+          <section
+            class="lab-panel lifecycle-panel"
+            aria-labelledby="lifecycleTitle"
           >
-          <button id="book" class="primary" disabled>Request booking →</button
-          ><button id="stop" hidden class="alt">Stop assistant</button>
-          <p id="note" role="status">Starting session…</p>
-          <div class="row">
-            <button class="alt" id="check">Check status</button
-            ><button class="alt" id="retry" disabled>Retry same intent</button>
+            <div class="panel-heading">
+              <div>
+                <span class="panel-kicker">01 / LIFECYCLE</span>
+                <h2 id="lifecycleTitle">What happened</h2>
+              </div>
+              <span class="panel-tag">CURRENT SESSION</span>
+            </div>
+            <ol id="timeline" class="lifecycle-list">
+              <li class="lifecycle-empty">
+                Operation events appear as you use the assistant.
+              </li>
+            </ol>
+          </section>
+          <section class="lab-panel ledger-panel" aria-labelledby="ledgerTitle">
+            <div class="panel-heading">
+              <div>
+                <span class="panel-kicker">02 / LEDGER</span>
+                <h2 id="ledgerTitle">Usage & outcomes</h2>
+              </div>
+              <span class="panel-tag">SERVER RECORD</span>
+            </div>
+            <div class="ledger-metrics">
+              <div>
+                <span>ACTIVE TABLES</span><strong id="active">—</strong>
+              </div>
+              <div><span>UNITS USED</span><strong id="units">—</strong></div>
+              <div><span>ATTEMPTS</span><strong id="attempts">—</strong></div>
+              <div><span>REPLAYS</span><strong id="replays">—</strong></div>
+            </div>
+            <div class="quota-track"><span id="quotaTrack"></span></div>
+            <p class="ledger-caption">
+              One unit per committed booking. Same-intent replays do not consume
+              another unit. Cancellations keep their usage record.
+            </p>
+          </section>
+        </div>
+        <section class="lab-panel event-panel" aria-labelledby="eventsTitle">
+          <div class="panel-heading">
+            <div>
+              <span class="panel-kicker">03 / REQUEST HISTORY</span>
+              <h2 id="eventsTitle">Reservation decisions</h2>
+            </div>
+            <span class="panel-tag">LATEST 12 · SESSION-SCOPED</span>
+          </div>
+          <div class="event-table-head">
+            <span>OUTCOME</span><span>SERVER TIME</span><span>DURATION</span
+            ><span>TRACE ID</span>
+          </div>
+          <div id="events" class="event-list">
+            <p class="lifecycle-empty">
+              No reservation decisions have been recorded.
+            </p>
           </div>
         </section>
-        <section class="card">
-          <div class="line">
-            <small>02 / SERVER RECORD</small
-            ><span class="pill" id="quota"></span>
-          </div>
-          <h2 id="state">Ready for service</h2>
-          <p id="hint">The server confirms every booking.</p>
-          <div class="stats">
-            <div><b id="attempts">–</b>Attempts</div>
-            <div><b id="active">–</b>Active</div>
-            <div><b id="units">–</b>Units</div>
-            <div><b id="replays">–</b>Replays</div>
-          </div>
-          <h3>Receipts</h3>
-          <div id="receipts"></div>
-          <h3>Recent attempts</h3>
-          <div id="events"></div>
-        </section>
-      </div>
-      <footer>
-        One unit per committed booking. Retries are free. Cancellations release
-        the table and keep the usage record. No real bookings or charges.
-      </footer>
+        <aside class="lab-footnote">
+          <span>How to reproduce the signature scenario</span>
+          <p>
+            Return to Reserve, leave “Interrupt first reply” selected, make a
+            booking and approve it. The server commits before the connection
+            closes. Check status, then retry the same intent. Expect two
+            attempts, one replay, one receipt and one usage unit.
+          </p>
+          <button id="backToReserve" type="button" class="text-link">
+            Back to reservation <span aria-hidden="true">↗</span>
+          </button>
+        </aside>
+      </section>
     </main>
-    <dialog>
-      <small>TOOL APPROVAL</small>
+
+    <footer class="site-footer">
+      <a class="footer-brand" href="#reserve">tablepilot</a
+      ><span>The Orchard is fictional. No real reservations or charges.</span
+      ><span>Built with TensorPass AI Connect</span>
+    </footer>
+
+    <dialog id="approvalDialog" aria-labelledby="action">
+      <div class="dialog-mark" aria-hidden="true">t.</div>
+      <span class="dialog-kicker">YOUR APPROVAL</span>
       <h2 id="action"></h2>
       <p id="details"></p>
-      <form method="dialog" class="row">
-        <button class="alt" value="decline">Decline</button
-        ><button value="approve" class="primary">Approve</button>
+      <p class="dialog-explainer">
+        The assistant can suggest this action. Only your approval lets the
+        reservation service proceed.
+      </p>
+      <button id="stopApproval" class="quiet-button" type="button">
+        Stop assistant
+      </button>
+      <form method="dialog" class="dialog-actions">
+        <button class="dialog-decline" value="decline">Not now</button
+        ><button value="approve" class="dialog-approve">
+          Approve action <span aria-hidden="true">↗</span>
+        </button>
       </form>
     </dialog>
     <script type="module" src="/app.js"></script>

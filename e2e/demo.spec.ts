@@ -4,7 +4,7 @@ test("recover after interrupted commit and replay after refresh", async ({
 }) => {
   await page.goto("/");
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
   await expect(page.locator("#book")).toBeDisabled();
   await page.click("#check");
@@ -18,7 +18,7 @@ test("recover after interrupted commit and replay after refresh", async ({
   await expect(page.locator("#receipts code")).toHaveText(receipt);
   await expect(page.locator("#units")).toHaveText("1");
   await page.click("#receipts button");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#active")).toHaveText("0");
   await page.click("#retry");
   await expect(page.locator("#attempts")).toHaveText("3");
@@ -28,12 +28,12 @@ test("phone layout, decline and normal commit", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 780 });
   await page.goto("/");
   await page.click("#book");
-  await page.getByText("Decline", { exact: true }).click();
-  await expect(page.locator("#note")).toContainText("Declined");
+  await page.getByText("Not now", { exact: true }).click();
+  await expect(page.locator("#note")).toContainText(/declined/i);
   await expect(page.locator("#attempts")).toHaveText("0");
   await page.uncheck("#drop");
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#active")).toHaveText("1");
   expect(
     await page.evaluate(() => document.body.scrollWidth <= innerWidth),
@@ -51,8 +51,8 @@ test("confirmed reservation stays confirmed when status refresh fails", async ({
     statusReads++ === 0 || !failRefresh ? route.continue() : route.abort(),
   );
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
-  await expect(page.locator("#state")).toHaveText("Booking confirmed");
+  await page.getByRole("button", { name: "Approve action" }).click();
+  await expect(page.locator("#state")).toHaveText("Reservation confirmed");
   await expect(page.locator("#note")).toContainText("refresh failed");
   await expect(page.locator("#hint")).toContainText("stale");
   await expect(page.locator("#hint")).toContainText(/Receipt: [a-f0-9-]{36}/);
@@ -70,7 +70,7 @@ test("confirmed cancellation stays confirmed when status refresh returns 429", a
   await page.goto("/");
   await page.uncheck("#drop");
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#active")).toHaveText("1");
   await page.route("**/status", (route) =>
     route.fulfill({
@@ -80,7 +80,7 @@ test("confirmed cancellation stays confirmed when status refresh returns 429", a
     }),
   );
   await page.locator("#receipts button").click();
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#note")).toContainText("Cancellation confirmed");
   await expect(page.locator("#note")).toContainText("refresh failed");
   await expect(page.locator("#hint")).toContainText("stale");
@@ -93,7 +93,7 @@ test("replayed reservation stays replayed when its dashboard refresh fails", asy
   await page.goto("/");
   await page.uncheck("#drop");
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#units")).toHaveText("1");
   const receipt = await page.locator("#receipts code").innerText();
   await page.route("**/status", (route) => route.abort());
@@ -121,13 +121,13 @@ test("server commit followed by an HTTP 500 is reconciled without a new write", 
     });
   });
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
   await expect(page.locator("#book")).toBeDisabled();
   await expect(page.locator("#attempts")).toHaveText("0");
   await page.unroute("**/reserve");
   await page.click("#check");
-  await expect(page.locator("#state")).toHaveText("Booking confirmed");
+  await expect(page.locator("#state")).toHaveText("Reservation confirmed");
   await expect(page.locator("#units")).toHaveText("1");
   await expect(page.locator("#attempts")).toHaveText("1");
 });
@@ -137,10 +137,10 @@ test("new sandbox clears an unresolved operation from the old session", async ({
 }) => {
   await page.goto("/");
   await page.click("#book");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
   await page.click("#reset");
-  await page.getByText("Approve", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#units")).toHaveText("0");
   await expect(page.locator("#retry")).toBeDisabled();
   await expect(page.locator("#book")).toBeEnabled();
@@ -157,5 +157,56 @@ test("a lost cookie clears a legacy intent when a new session is created", async
   await expect(page.locator("#retry")).toBeDisabled();
   await expect(page.locator("#note")).toContainText(
     "session is no longer available",
+  );
+});
+
+test("Escape closes approval dialog and declines without a write", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#book").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#attempts")).toHaveText("0");
+  await expect(page.locator("#note")).toContainText(/declined/i);
+});
+
+test("Stop closes a pending approval and prevents the reservation write", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#book").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.locator("#stopApproval").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#note")).toContainText("Assistant stopped");
+  await expect(page.locator("#attempts")).toHaveText("0");
+});
+
+test("Tab and Enter approve the focused reservation action", async ({ page }) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  await page.locator("#book").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Approve action" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#active")).toHaveText("1");
+});
+
+test("tablet reservation layout has no horizontal overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.goto("/");
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(
+    true,
+  );
+  await page.getByRole("button", { name: "Reliability lab" }).click();
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(
+    true,
   );
 });

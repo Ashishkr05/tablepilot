@@ -1,37 +1,59 @@
-import { AiConnect } from "@tensorpass/aiconnect";
-import { run, scripted } from "./assistant.ts";
+import {
+  AiConnect,
+  answeringState,
+  type ChatMessage,
+  type ProviderSession,
+  type ToolResultPart,
+  type WebAccountId,
+} from "@tensorpass/aiconnect";
+import {
+  run,
+  scripted,
+  type ApprovalAction,
+  type Scenario,
+} from "./assistant.ts";
 import { slots, quota, type Snapshot, type Selection } from "./domain.ts";
+
 const el = (id: string) => document.getElementById(id)!;
 const button = (id: string) => el(id) as HTMLButtonElement;
 const select = (id: string) => el(id) as HTMLSelectElement;
 const dialog = document.querySelector("dialog")!;
 const prompt = el("prompt") as HTMLTextAreaElement;
-const note = (message: string) => {
-  el("note").textContent = message;
-  if (
-    message.startsWith("Scripted provider") &&
-    (operation?.state === "unknown" || operation?.state === "pending")
-  )
-    el("note").textContent =
-      "Previous reservation outcome is unresolved. Retry the same intent or check status before starting another booking.";
-};
-let slot = "19:00",
-  busy = false;
-let client: AiConnect | undefined, controller: AbortController | undefined;
 const operationKey = "tp-operation-v3";
+
 type Operation = {
   intent: string;
   generation?: string;
   state: "pending" | "unknown" | "confirmed" | "rejected" | "cancelled";
   receipt?: string;
 };
+type TimelineEntry = { title: string; detail: string; at: number };
+type ReserveResult = { outcome: string; receipt?: string; trace?: string };
+type MessageContent = ChatMessage["content"] | ToolResultPart[];
+
+function contentText(content: MessageContent): string {
+  if (typeof content === "string") return content;
+  return content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
+}
+
 function loadOperation(): Operation | undefined {
   const saved = sessionStorage.getItem(operationKey);
   if (saved) {
     try {
-      const parsed = JSON.parse(saved) as Operation;
-      if (typeof parsed.intent === "string" && parsed.intent.length > 0)
-        return parsed;
+      const parsed: unknown = JSON.parse(saved);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "intent" in parsed &&
+        typeof parsed.intent === "string" &&
+        "state" in parsed &&
+        ["pending", "unknown", "confirmed", "rejected", "cancelled"].includes(
+          String(parsed.state),
+        )
+      )
+        return parsed as Operation;
     } catch {
       sessionStorage.removeItem(operationKey);
     }
@@ -39,9 +61,19 @@ function loadOperation(): Operation | undefined {
   const legacy = sessionStorage.getItem("tp-intent-v2");
   return legacy ? { intent: legacy, state: "unknown" } : undefined;
 }
+
 let operation = loadOperation();
+let slot = "19:00";
+let busy = false;
+let client: AiConnect | undefined;
+let controller: AbortController | undefined;
 let snapshot: Snapshot;
 let stale = false;
+let conversation: ChatMessage[] = [];
+let queuedScenario: Scenario | undefined;
+let timeline: TimelineEntry[] = [];
+const seenTraces = new Set<string>();
+
 class Rejected extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -49,6 +81,23 @@ class Rejected extends Error {
     this.status = status;
   }
 }
+
+function note(message: string) {
+  el("note").textContent = message;
+  if (
+    message.startsWith("Guided demo") &&
+    (operation?.state === "unknown" || operation?.state === "pending")
+  )
+    el("note").textContent =
+      "A previous reservation is unresolved. Check status or retry the same intent before starting another booking.";
+}
+
+function addTimeline(title: string, detail: string) {
+  timeline.unshift({ title, detail, at: Date.now() });
+  timeline = timeline.slice(0, 12);
+  renderTimeline();
+}
+
 function saveOperation(next: Operation | undefined) {
   operation = next;
   if (next) sessionStorage.setItem(operationKey, JSON.stringify(next));
@@ -56,6 +105,7 @@ function saveOperation(next: Operation | undefined) {
   sessionStorage.removeItem("tp-intent-v2");
   controls();
 }
+
 async function post<T>(path: string, data: object = {}): Promise<T> {
   const response = await fetch("/" + path, {
     method: "POST",
@@ -63,26 +113,23 @@ async function post<T>(path: string, data: object = {}): Promise<T> {
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(8000),
   });
-  const result = await response.json();
+  let result: Record<string, unknown>;
+  try {
+    result = (await response.json()) as Record<string, unknown>;
+  } catch {
+    throw new Error("The server reply was interrupted.");
+  }
   if (!response.ok)
     throw new Rejected(
-      result.error ?? result.outcome ?? "Request rejected",
+      typeof result.error === "string" ? result.error : "Request rejected",
       response.status,
     );
-  return result;
+  return result as T;
 }
+
 function controls() {
-  for (const id of [
-    "reset",
-    "book",
-    "retry",
-    "check",
-    "mode",
-    "guests",
-    "drop",
-    "connect",
-  ])
-    button(id).disabled = busy;
+  for (const id of ["reset", "book", "check", "mode", "guests", "drop"])
+    if (document.getElementById(id)) button(id).disabled = busy;
   button("retry").disabled = busy || !operation;
   button("book").disabled =
     busy ||
@@ -96,81 +143,177 @@ function controls() {
     "#receipts button",
   ))
     b.disabled = busy;
+  button("stop").disabled = !controller;
 }
+
 async function task(work: () => Promise<void>) {
   if (busy) return;
   busy = true;
   controls();
   try {
     await work();
-  } catch (e) {
+  } catch (error) {
     note(
-      e instanceof Rejected
-        ? e.message
-        : "Request interrupted. Check status before trying again.",
+      error instanceof Rejected
+        ? error.message
+        : error instanceof Error
+          ? error.message
+          : "The request could not be completed.",
     );
   } finally {
     busy = false;
     controls();
   }
 }
-function confirmAction(title: string, details: string) {
+
+function confirmAction(
+  title: string,
+  details: string,
+  signal?: AbortSignal,
+) {
   el("action").textContent = title;
   el("details").textContent = details;
   dialog.returnValue = "";
   dialog.showModal();
-  return new Promise<boolean>((resolve) =>
+  dialog.querySelector<HTMLButtonElement>(".dialog-decline")?.focus();
+  return new Promise<boolean>((resolve) => {
+    const abort = () => {
+      if (dialog.open) dialog.close("decline");
+    };
     dialog.addEventListener(
       "close",
-      () => resolve(dialog.returnValue === "approve"),
+      () => {
+        signal?.removeEventListener("abort", abort);
+        resolve(dialog.returnValue === "approve");
+      },
       { once: true },
-    ),
-  );
+    );
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+  });
 }
+
 function row(title: string, subtitle: string) {
-  const div = document.createElement("div"),
-    code = document.createElement("code");
+  const div = document.createElement("div");
+  const code = document.createElement("code");
   div.className = "entry";
   code.textContent = subtitle;
   div.append(title, code);
   return div;
 }
+
+function renderTimeline() {
+  const list = el("timeline");
+  list.replaceChildren();
+  const entries = [...timeline];
+  for (const event of snapshot?.events ?? []) {
+    const trace = String(event.trace);
+    if (seenTraces.has(trace)) continue;
+    entries.push({
+      title: `Server decision · ${event.outcome}`,
+      detail: `${Number(event.ms).toFixed(2)} ms · trace ${trace}`,
+      at: Number(event.at),
+    });
+    seenTraces.add(trace);
+  }
+  entries.sort((a, b) => b.at - a.at);
+  if (!entries.length) {
+    const empty = document.createElement("li");
+    empty.className = "lifecycle-empty";
+    empty.textContent = "Operation events appear as you use the assistant.";
+    list.append(empty);
+    return;
+  }
+  for (const entry of entries.slice(0, 12)) {
+    const item = document.createElement("li");
+    const marker = document.createElement("span");
+    const copy = document.createElement("span");
+    const title = document.createElement("strong");
+    const detail = document.createElement("span");
+    const time = document.createElement("time");
+    marker.className = "timeline-marker";
+    marker.textContent = "·";
+    copy.className = "timeline-copy";
+    title.textContent = entry.title;
+    detail.textContent = entry.detail;
+    time.className = "timeline-time";
+    time.dateTime = new Date(entry.at).toISOString();
+    time.textContent = new Date(entry.at).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    copy.append(title, detail);
+    item.append(marker, copy, time);
+    list.append(item);
+  }
+}
+
+function renderConversation() {
+  const target = el("conversation");
+  target.replaceChildren();
+  const entries = conversation.filter(
+    (message) =>
+      (message.role === "assistant" || message.role === "user") &&
+      contentText(message.content).trim(),
+  );
+  if (!entries.length) {
+    const welcome = document.createElement("p");
+    welcome.className = "chat-line assistant-line";
+    welcome.textContent =
+      "Good evening. I can check our open times, tell you about the restaurant, or help reserve your table.";
+    target.append(welcome);
+    return;
+  }
+  for (const message of entries.slice(-12)) {
+    const line = document.createElement("p");
+    line.className = `chat-line ${message.role}-line`;
+    line.textContent = contentText(message.content);
+    target.append(line);
+  }
+  target.scrollTop = target.scrollHeight;
+}
+
 function render(data: Snapshot) {
   snapshot = data;
   el("failure").hidden = !data.faults;
   if (!data.available.includes(slot)) slot = "";
   el("slots").replaceChildren(
     ...slots.map((time) => {
-      const b = document.createElement("button");
-      b.textContent = time;
-      b.setAttribute("aria-pressed", String(slot === time));
-      b.onclick = () => {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.textContent = time;
+      choice.setAttribute("aria-pressed", String(slot === time));
+      choice.setAttribute(
+        "aria-label",
+        `${time}, ${data.available.includes(time) ? "available" : "unavailable"}`,
+      );
+      choice.onclick = () => {
         slot = time;
         render(data);
       };
-      return b;
+      return choice;
     }),
   );
-  const active = data.bookings.filter((b) => b.active).length;
+  const active = data.bookings.filter((booking) => booking.active).length;
   const unresolved =
     operation?.state === "pending" || operation?.state === "unknown";
   const confirmedReceipt =
     operation?.state === "confirmed" && operation.receipt;
-  el("state").textContent = active
-    ? "Booking confirmed"
-    : confirmedReceipt
-      ? "Booking confirmed"
+  el("state").textContent =
+    active || confirmedReceipt
+      ? "Reservation confirmed"
       : unresolved
         ? "Outcome unknown"
         : data.attempts
-          ? "No active bookings"
-          : "Ready for service";
-  el("hint").textContent =
-    "Open slots · " + data.available.length + " of " + slots.length;
-  el("quota").textContent = quota - data.units + " of " + quota + " units left";
-  if (stale)
-    el("hint").textContent +=
-      ". Dashboard may be stale. Check status to refresh.";
+          ? "No active reservations"
+          : "Ready to plan your evening";
+  el("hint").textContent = stale
+    ? "Dashboard may be stale. Check status to refresh."
+    : "Your booking record is read directly from the reservation service.";
+  el("quota").textContent = `${quota - data.units} of ${quota} units left`;
+  el("quotaTrack").style.width =
+    `${Math.min(100, (data.units / quota) * 100)}%`;
   for (const [name, value] of Object.entries({
     active,
     units: data.units,
@@ -179,86 +322,81 @@ function render(data: Snapshot) {
   }))
     el(name).textContent = String(value);
   el("receipts").replaceChildren(
-    ...data.bookings.map((b) => {
+    ...data.bookings.map((booking) => {
       const item = row(
-        b.slot + " · " + b.guests + (b.guests === 1 ? " guest" : " guests"),
-        b.receipt.slice(0, 8),
+        `${booking.slot} · ${booking.guests} ${booking.guests === 1 ? "guest" : "guests"}`,
+        booking.receipt.slice(0, 8),
       );
-      item.title = b.receipt;
-      if (b.active) {
+      item.title = `Receipt ${booking.receipt}`;
+      item.setAttribute(
+        "aria-label",
+        `${booking.slot}, ${booking.guests} guests, receipt ${booking.receipt}, ${booking.active ? "active" : "cancelled"}`,
+      );
+      if (booking.active) {
         const cancel = document.createElement("button");
-        cancel.textContent = "Cancel";
+        cancel.type = "button";
+        cancel.textContent = "Ask to cancel";
         cancel.onclick = () =>
-          task(async () => {
-            if (
-              !(await confirmAction(
-                "Cancel " + b.slot + "?",
-                "The usage unit will remain recorded.",
-              ))
-            )
-              return;
-            await post("cancel", { receipt: b.receipt });
-            snapshot = {
-              ...snapshot,
-              bookings: snapshot.bookings.map((booking) =>
-                booking.receipt === b.receipt
-                  ? { ...booking, active: 0 }
-                  : booking,
-              ),
-              available: snapshot.available.includes(b.slot)
-                ? snapshot.available
-                : [...snapshot.available, b.slot].sort(),
-            };
-            if (operation?.receipt === b.receipt) {
-              operation.state = "cancelled";
-              saveOperation(operation);
-            }
-            render(snapshot);
-            try {
-              await refresh();
-              note("Cancelled. Table released.");
-            } catch {
-              stale = true;
-              render(snapshot);
-              note(
-                "Cancellation confirmed. Status refresh failed. Dashboard data may be stale; use Check status to refresh.",
-              );
-            }
-          });
+          task(() =>
+            startAssistant(
+              `Please cancel my reservation for ${booking.slot}.`,
+              "cancel",
+              booking.receipt,
+            ),
+          );
         item.append(cancel);
       } else item.append("Cancelled");
       return item;
     }),
   );
-  if (!data.bookings.length)
-    el("receipts").textContent = "Your booking reference will appear here.";
+  if (!data.bookings.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-record";
+    empty.textContent = "No reservations yet. Choose a time to get started.";
+    el("receipts").append(empty);
+  }
   el("events").replaceChildren(
-    ...data.events.map((e) =>
-      row(
-        e.outcome,
-        new Date(e.at).toLocaleTimeString() +
-          " · " +
-          e.ms.toFixed(2) +
-          " ms · " +
-          e.trace.slice(0, 8),
-      ),
-    ),
+    ...data.events.map((event) => {
+      const line = document.createElement("div");
+      const at = document.createElement("span");
+      const duration = document.createElement("span");
+      const trace = document.createElement("code");
+      line.className = "event-row";
+      line.append(event.outcome);
+      at.textContent = new Date(event.at).toLocaleTimeString();
+      duration.textContent = `${Number(event.ms).toFixed(2)} ms`;
+      trace.textContent = event.trace;
+      trace.title = event.trace;
+      line.append(at, duration, trace);
+      return line;
+    }),
   );
-  if (!data.events.length)
-    el("events").textContent = "No reservation attempts yet.";
+  if (!data.events.length) {
+    const empty = document.createElement("p");
+    empty.className = "lifecycle-empty";
+    empty.textContent = "No reservation decisions have been recorded.";
+    el("events").append(empty);
+  }
+  renderTimeline();
   controls();
 }
+
 async function refresh() {
-  const data = await post<Snapshot>("status");
-  snapshot = data;
+  let data: Snapshot;
+  try {
+    data = await post<Snapshot>("status");
+  } catch (error) {
+    stale = true;
+    render(snapshot);
+    throw error;
+  }
   stale = false;
-  if (
-    operation &&
-    operation.generation &&
-    data.generation !== operation.generation
-  ) {
+  if (operation?.generation && data.generation !== operation.generation) {
     saveOperation(undefined);
-    note("The previous operation belongs to a replaced or expired sandbox.");
+    addTimeline(
+      "Sandbox changed",
+      "Saved operation belongs to a different session.",
+    );
   } else if (operation) {
     operation.generation ??= data.generation;
     const booking = data.bookings.find(
@@ -275,273 +413,654 @@ async function refresh() {
   }
   render(data);
 }
-async function commit(retry = false) {
-  if (!operation) return "No reservation intent is available.";
+
+async function commit(): Promise<ReserveResult> {
+  if (!operation) return { outcome: "not_started" };
   const current = operation;
   current.state = "pending";
   saveOperation(current);
-  let result: { outcome: string; receipt?: string };
+  let result: ReserveResult;
   try {
-    result = await post<{ outcome: string; receipt?: string }>("reserve", {
+    result = await post<ReserveResult>("reserve", {
       intent: current.intent,
-      drop: !retry && (el("drop") as HTMLInputElement).checked,
+      drop: (el("drop") as HTMLInputElement).checked,
     });
   } catch (error) {
-    if (error instanceof Rejected) {
-      if (error.status === 401 || error.status === 403) {
-        saveOperation(undefined);
-        stale = true;
-        note(
-          "This approval belongs to an expired or replaced sandbox. Start a new sandbox to continue.",
-        );
-        return "Rejected: " + error.message;
-      }
-      if (error.status >= 500) {
-        current.state = "unknown";
-        saveOperation(current);
-        stale = true;
-        render(snapshot);
-        note(
-          "Reservation service failed after the request was sent. Outcome unknown; check status or retry the same intent.",
-        );
-        return "Outcome unknown. Do not retry automatically.";
-      }
-      current.state = error.status === 429 ? "pending" : "rejected";
+    const status = error instanceof Rejected ? error.status : 0;
+    if (status === 401 || status === 403) {
+      saveOperation(undefined);
+      stale = true;
+      note(
+        "This approval belongs to an expired or replaced sandbox. Start a new sandbox to continue.",
+      );
+      addTimeline(
+        "Write rejected",
+        "Session or approval authority is no longer valid.",
+      );
+      return { outcome: "rejected" };
+    }
+    if (status === 429) {
+      current.state = "pending";
       saveOperation(current);
       stale = true;
       render(snapshot);
       note(
-        error.status === 429
-          ? error.message + " The same approved intent is available to retry."
-          : "Reservation rejected: " + error.message,
+        `${error instanceof Error ? error.message : "Rate limited."} Retry the same approved intent after the wait.`,
       );
-      return "Rejected: " + error.message;
+      addTimeline(
+        "Write deferred",
+        "Rate limit returned; operation was not automatically retried.",
+      );
+      return { outcome: "rate_limited" };
+    }
+    if (status >= 400 && status < 500) {
+      current.state = "rejected";
+      saveOperation(current);
+      stale = true;
+      render(snapshot);
+      note(
+        `Reservation rejected: ${error instanceof Error ? error.message : "Request invalid."}`,
+      );
+      addTimeline(
+        "Write rejected",
+        error instanceof Error ? error.message : "Client error",
+      );
+      return { outcome: "rejected" };
     }
     current.state = "unknown";
     saveOperation(current);
     stale = true;
     render(snapshot);
     note("Reply interrupted. Check status or retry the same intent.");
-    return "Outcome unknown. Do not retry automatically.";
+    addTimeline(
+      "Reply interrupted",
+      "No receipt arrived. Server outcome is not yet confirmed in this view.",
+    );
+    return { outcome: "unknown" };
   }
+
   current.state =
-    result.outcome === "cancelled"
-      ? "cancelled"
-      : result.outcome === "created" || result.outcome === "replayed"
-        ? "confirmed"
+    result.outcome === "created" || result.outcome === "replayed"
+      ? "confirmed"
+      : result.outcome === "cancelled"
+        ? "cancelled"
         : "rejected";
   current.receipt = result.receipt ?? current.receipt;
   saveOperation(current);
-  const message =
+  addTimeline(
     result.outcome === "replayed"
-      ? "Same receipt returned. No additional usage."
+      ? "Original receipt returned"
       : result.outcome === "created"
-        ? "Booking confirmed."
-        : result.outcome === "cancelled"
-          ? "This booking was cancelled."
-          : "Reservation rejected: " + result.outcome + ".";
+        ? "Reservation confirmed"
+        : "Reservation decision",
+    result.receipt ? `Receipt ${result.receipt}` : result.outcome,
+  );
   try {
     await refresh();
     if (operation?.intent !== current.intent) {
       note(
-        "Sandbox changed while the reservation was completing. Check the current sandbox status.",
+        "Sandbox changed while the operation was completing. Check the current session record.",
       );
-      return result.outcome;
+      return result;
     }
-    if (current.receipt) el("hint").textContent = "Receipt: " + current.receipt;
-    note(message);
+    if (current.receipt)
+      el("hint").textContent =
+        `Receipt: ${current.receipt} | ${quota - snapshot.units} units left`;
+    note(
+      result.outcome === "replayed"
+        ? "Same receipt returned. No additional usage."
+        : result.outcome === "created"
+          ? "Reservation confirmed."
+          : `Server decision: ${result.outcome}.`,
+    );
   } catch {
     stale = true;
     render(snapshot);
     if (current.receipt)
       el("hint").textContent =
-        "Receipt: " +
-        current.receipt +
-        ". Dashboard may be stale. Check status to refresh.";
+        `Receipt: ${current.receipt} | dashboard may be stale`;
     note(
-      message +
-        " Status refresh failed. Dashboard data may be stale; use Check status to refresh.",
+      `${result.outcome === "replayed" ? "Same receipt returned. No additional usage." : result.outcome === "created" ? "Reservation confirmed." : `Server decision: ${result.outcome}.`} Status refresh failed; use Check status to refresh.`,
     );
   }
-  return result.outcome;
+  return result;
 }
+
+async function cancelReservation(receipt: string) {
+  const result = await post<{ outcome: string }>("cancel", { receipt });
+  if (operation?.receipt === receipt) {
+    operation.state = "cancelled";
+    saveOperation(operation);
+  }
+  const cancelled = snapshot.bookings.find((item) => item.receipt === receipt);
+  if (cancelled) {
+    cancelled.active = 0;
+    if (!snapshot.available.includes(cancelled.slot))
+      snapshot.available.push(cancelled.slot);
+  }
+  addTimeline("Cancellation confirmed", `Receipt ${receipt}`);
+  try {
+    await refresh();
+    note(
+      "Cancellation confirmed. The table is available again; its usage unit remains recorded.",
+    );
+  } catch {
+    stale = true;
+    render(snapshot);
+    note(
+      "Cancellation confirmed. Status refresh failed; the dashboard may be stale.",
+    );
+  }
+  return { ...result, receipt };
+}
+
+function renderAccounts() {
+  const host = el("accounts");
+  host.replaceChildren();
+  if (!client) return;
+  for (const account of client.webAccounts) {
+    const signIn = document.createElement("button");
+    signIn.type = "button";
+    signIn.textContent =
+      account === "openrouter"
+        ? "Sign in with OpenRouter"
+        : "Sign in with TensorPass";
+    signIn.onclick = () =>
+      task(async () => {
+        note(
+          `Opening ${account === "openrouter" ? "OpenRouter" : "TensorPass"} sign-in…`,
+        );
+        try {
+          await wallet().signIn(account as WebAccountId);
+          updateConnection();
+          note(
+            "AI Connect sign-in completed. Your credential remains in this browser on this site.",
+          );
+        } catch (error) {
+          note(
+            error instanceof Error
+              ? error.message
+              : "AI Connect sign-in did not complete.",
+          );
+        }
+      });
+    host.append(signIn);
+  }
+}
+
+function updateConnection() {
+  if (!client) return;
+  const state = client.state;
+  const connection = el("connectionStatus");
+  if (state.status === "connected") {
+    connection.textContent = `Answering with ${state.providerName}${state.model ? ` · ${state.model}` : ""}.`;
+    button("connect").textContent = state.account
+      ? "Sign out of web account"
+      : "Disconnect AI Wallet";
+  } else if (state.status === "noWallet") {
+    connection.textContent = state.free?.session
+      ? `TensorPass free answers available · ${state.free.left ?? "limited"} remaining.`
+      : state.free?.ended
+        ? "Free answers are not currently available."
+        : "No wallet found. Choose an extension-free account below.";
+    button("connect").textContent = "Check AI Wallet connection";
+  } else if (state.status === "signingIn") {
+    connection.textContent = `Signing in to ${state.account}…`;
+    button("connect").textContent = "Cancel sign-in";
+  } else if (state.status === "error") {
+    connection.textContent = state.message;
+    button("connect").textContent = "Try connection again";
+  } else {
+    connection.textContent =
+      state.status === "connecting"
+        ? "Waiting for AI Wallet…"
+        : "Checking available connections…";
+    button("connect").textContent = "Connect AI Wallet";
+  }
+  renderAccounts();
+}
+
 function wallet() {
   if (!client) {
     client = new AiConnect({ siteKey: snapshot.siteKey });
-    client.subscribe((state) => {
-      button("connect").textContent =
-        state.status === "connected"
-          ? "Disconnect " + state.providerName
-          : "Connect AI Wallet";
-      if (state.status === "noWallet")
-        note("AI Wallet unavailable. Install it or use the scripted demo.");
-    });
+    client.subscribe(updateConnection);
   }
+  updateConnection();
   return client;
 }
-el("connect").onclick = () =>
-  task(async () => {
-    const w = wallet();
-    if (w.state.status === "connected") await w.disconnect();
-    else await w.connect();
-    note(
-      w.state.status === "connected"
-        ? "Wallet connected."
-        : "Wallet disconnected or unavailable.",
+
+async function assistantSession(
+  signal: AbortSignal,
+): Promise<{ session: ProviderSession; name: string }> {
+  const connected = answeringState(await wallet().settledState(signal));
+  if (!connected)
+    throw Error(
+      "No AI Connect answer source is available. Use the guided demo, sign in with OpenRouter, or configure a public site key for free answers.",
     );
-  });
+  return {
+    session: connected.session,
+    name: `${connected.providerName}${connected.model ? ` · ${connected.model}` : ""}`,
+  };
+}
+
+function scenarioFor(message: string): Scenario {
+  const text = message.toLowerCase();
+  if (/cancel|release|remove my booking/.test(text)) return "cancel";
+  if (
+    /my reservation|my booking|receipt|did you book|booking status|reservation status/.test(
+      text,
+    )
+  )
+    return "status";
+  if (
+    /restaurant|about the orchard|address|hours|menu|food|where are you/.test(
+      text,
+    )
+  )
+    return "restaurant";
+  if (/available|availability|open time|what times|which times/.test(text))
+    return "availability";
+  return "book";
+}
+
+async function startAssistant(
+  message: string,
+  scenario?: Scenario,
+  receipt?: string,
+) {
+  const details = { slot, guests: Number(select("guests").value) };
+  const live = select("mode").value === "live";
+  const selectedScenario = scenario ?? scenarioFor(message);
+  const input =
+    message.trim() ||
+    `Please reserve a table at ${slot} for ${details.guests}.`;
+  if (
+    selectedScenario === "book" &&
+    operation &&
+    ["pending", "unknown"].includes(operation.state)
+  ) {
+    note(
+      "An earlier reservation is unresolved. Check status or retry its original intent before making a new booking.",
+    );
+    return;
+  }
+  const activeReceipt =
+    receipt ?? snapshot.bookings.find((booking) => booking.active)?.receipt;
+  let businessOutcome: string | undefined;
+  let approvalDeclined = false;
+  controller = new AbortController();
+  const signal = AbortSignal.any([
+    controller.signal,
+    AbortSignal.timeout(90000),
+  ]);
+  const streamed = document.createElement("p");
+  streamed.className = "chat-line assistant-line";
+  let streamedText = "";
+  const transcript = el("conversation");
+  if (input) {
+    const userLine = document.createElement("p");
+    userLine.className = "chat-line user-line";
+    userLine.textContent = input;
+    transcript.append(userLine);
+  }
+  transcript.append(streamed);
+  el("stop").hidden = false;
+  button("book").disabled = true;
+  prompt.value = "";
+  addTimeline(
+    "Conversation started",
+    live
+      ? "AI Connect provider session selected."
+      : "Guided deterministic provider selected.",
+  );
+  try {
+    let session: ProviderSession;
+    let providerName: string;
+    if (live) {
+      const selectedProvider = await assistantSession(signal);
+      session = selectedProvider.session;
+      providerName = selectedProvider.name;
+      el("modeDescription").textContent = `Live AI Connect · ${providerName}`;
+    } else {
+      session = scripted(details, selectedScenario, activeReceipt);
+      providerName = "Guided deterministic provider";
+      el("modeDescription").textContent =
+        "Guided demo · no account or extension needed";
+    }
+    const priorHistory = conversation;
+    const next = await run(
+      session,
+      input,
+      {
+        signal,
+        text: (delta) => {
+          streamedText += delta;
+          streamed.textContent = streamedText;
+          transcript.scrollTop = transcript.scrollHeight;
+        },
+        onToolCall: (call) => addTimeline("Tool requested", call.name),
+        onToolResult: (call, result) => {
+          addTimeline(
+            "Tool returned",
+            `${call.name} · ${result.slice(0, 125)}`,
+          );
+        },
+        available: async () => {
+          await refresh();
+          return snapshot.available;
+        },
+        restaurant: async () => ({
+          name: "The Orchard",
+          address: "118 Orchard Street, Lower East Side, New York",
+          service: "Dinner, 18:00–20:30",
+          seating: "Window tables, one to four guests",
+        }),
+        status: async (requestedReceipt) => {
+          await refresh();
+          const booking = requestedReceipt
+            ? snapshot.bookings.find(
+                (item) => item.receipt === requestedReceipt,
+              )
+            : undefined;
+          return booking
+            ? {
+                receipt: booking.receipt,
+                slot: booking.slot,
+                guests: booking.guests,
+                active: booking.active,
+              }
+            : snapshot;
+        },
+        approve: async (action: ApprovalAction) => {
+          const approved =
+            action.kind === "reservation"
+              ? await confirmAction(
+                  `Reserve ${action.selection.slot}?`,
+                  `${action.selection.guests} ${action.selection.guests === 1 ? "guest" : "guests"} · Window seating · One booking unit`,
+                  signal,
+                )
+              : await confirmAction(
+                  "Cancel this reservation?",
+                  `Receipt ${action.receipt}. The table will be released; its usage unit remains recorded.`,
+                  signal,
+                );
+          if (approved)
+            addTimeline(
+              "Human approval recorded",
+              action.kind === "reservation"
+                ? `${action.selection.slot} · ${action.selection.guests} guests`
+                : `Cancellation · ${action.receipt}`,
+            );
+          else {
+            approvalDeclined = true;
+            addTimeline("Human approval declined", action.kind);
+          }
+          return approved;
+        },
+        reserve: async (selection) => {
+          if (!snapshot.available.includes(selection.slot))
+            return { outcome: "occupied" };
+          const approval = await post<{ intent: string }>("approve", selection);
+          saveOperation({
+            intent: approval.intent,
+            generation: snapshot.generation,
+            state: "pending",
+          });
+          addTimeline(
+            "Server intent issued",
+            `${selection.slot} · ${selection.guests} guests · ${approval.intent}`,
+          );
+          const result = await commit();
+          businessOutcome = result.outcome;
+          return result;
+        },
+        cancel: async (cancelReceipt) => {
+          const result = await cancelReservation(cancelReceipt);
+          businessOutcome = result.outcome;
+          return result;
+        },
+      },
+      priorHistory,
+    );
+    const systemMessage = next.find((entry) => entry.role === "system");
+    const dialogue = next.filter((entry) => entry.role !== "system").slice(-38);
+    conversation = systemMessage ? [systemMessage, ...dialogue] : dialogue;
+    renderConversation();
+    if (!streamedText) streamed.remove();
+    if (stale && businessOutcome)
+      note(
+        `${businessOutcome === "replayed" ? "Same receipt returned. No additional usage." : businessOutcome === "created" ? "Reservation confirmed by the server. One usage unit recorded." : businessOutcome === "cancelled" ? "Cancellation confirmed by the server. Its usage unit remains recorded." : `Server decision: ${businessOutcome}.`} Status refresh failed; use Check status to refresh.`,
+      );
+    else if (businessOutcome === "unknown")
+      note(
+        "Reservation outcome unknown. Check status before deciding to retry.",
+      );
+    else if (businessOutcome === "replayed")
+      note("Same receipt returned. No additional usage.");
+    else if (businessOutcome === "created")
+      note("Reservation confirmed by the server. One usage unit recorded.");
+    else if (businessOutcome === "cancelled")
+      note(
+        "Cancellation confirmed by the server. Its usage unit remains recorded.",
+      );
+    else if (businessOutcome)
+      note(
+        `Server decision: ${businessOutcome}. Check the reservation record for details.`,
+      );
+    else if (approvalDeclined)
+      note("Approval declined. No reservation or cancellation was submitted.");
+    else
+      note(
+        `${providerName} · conversation complete. Server booking records remain authoritative.`,
+      );
+  } catch (error) {
+    if (streamedText) {
+      const interrupted: ChatMessage = {
+        role: "assistant",
+        content: streamedText,
+      };
+      conversation = [...conversation, interrupted].slice(-40);
+      renderConversation();
+    }
+    if (controller.signal.aborted) {
+      note(
+        "Assistant stopped. A submitted reservation may still complete; check status before retrying.",
+      );
+      addTimeline(
+        "Conversation stopped",
+        "Tool writes already submitted are not undone by stopping the model.",
+      );
+    } else {
+      note(
+        error instanceof Error
+          ? error.message
+          : "AI Connect could not complete the conversation.",
+      );
+      addTimeline(
+        "Provider or conversation error",
+        error instanceof Error ? error.message : "Unknown error",
+      );
+    }
+  } finally {
+    controller = undefined;
+    el("stop").hidden = true;
+    controls();
+  }
+}
+
+function setView(view: "reserve" | "lab") {
+  const reservation = view === "reserve";
+  el("reserveView").hidden = !reservation;
+  el("labView").hidden = reservation;
+  button("tabReserve").classList.toggle("active", reservation);
+  button("tabReliability").classList.toggle("active", !reservation);
+  button("tabReserve").setAttribute(
+    "aria-current",
+    reservation ? "page" : "false",
+  );
+  button("tabReliability").setAttribute(
+    "aria-current",
+    reservation ? "false" : "page",
+  );
+  if (!reservation) renderTimeline();
+  history.replaceState(null, "", reservation ? "#reserve" : "#reliability");
+}
+
+button("tabReserve").onclick = () => setView("reserve");
+button("tabReliability").onclick = () => setView("lab");
+button("backToReserve").onclick = () => setView("reserve");
+
 select("mode").onchange = () => {
   const live = select("mode").value === "live";
   el("wallet").hidden = !live;
-  el("modeLabel").textContent = live ? "AI Wallet" : "Scripted";
-  note(
-    live
-      ? "Connect your wallet. Only use fictional details."
-      : "Scripted provider · real AI Connect tool loop.",
-  );
+  el("modeDescription").textContent = live
+    ? "AI Connect · extension-free options available"
+    : "Guided demo · no account or extension needed";
+  if (live) wallet();
 };
-el("book").onclick = () =>
+
+button("connect").onclick = () =>
   task(async () => {
-    const details = { slot, guests: Number(select("guests").value) };
-    const live = select("mode").value === "live";
-    let session = scripted(details);
-    if (live) {
-      const state = wallet().state;
-      if (state.status !== "connected") {
-        note("Connect AI Wallet first.");
-        return;
-      }
-      session = state.session;
+    const current = wallet();
+    const state = current.state;
+    if (state.status === "signingIn") {
+      current.cancelSignIn();
+      updateConnection();
+      return;
     }
-    let approved: Selection | undefined,
-      decision = false,
-      attempted = false;
-    controller = new AbortController();
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(90000),
-    ]);
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (controller?.signal === current && dialog.open)
-          dialog.close("decline");
-      },
-      { once: true },
+    if (state.status === "connected") {
+      if (state.account) await current.signOut();
+      else await current.disconnect();
+    } else await current.connect();
+    updateConnection();
+  });
+
+button("book").onclick = () =>
+  task(async () => {
+    const message =
+      prompt.value.trim() ||
+      `Please reserve a table at ${slot} for ${select("guests").value}.`;
+    const scenario = queuedScenario ?? scenarioFor(message);
+    queuedScenario = undefined;
+    await startAssistant(message, scenario);
+  });
+
+el("prompt").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    if (!busy) button("book").click();
+  }
+});
+
+for (const quick of document.querySelectorAll<HTMLButtonElement>(
+  "[data-prompt]",
+))
+  quick.onclick = () => {
+    const scenario = quick.dataset.prompt as Scenario;
+    const prompts: Record<Scenario, string> = {
+      book: `Please reserve a table at ${slot} for ${select("guests").value}.`,
+      availability: "What dinner times are available?",
+      restaurant: "Tell me about The Orchard.",
+      status: "What is the status of my reservation?",
+      cancel: "Please cancel my reservation.",
+    };
+    queuedScenario = scenario;
+    prompt.value = prompts[scenario];
+    button("book").click();
+  };
+
+button("retry").onclick = () =>
+  task(async () => {
+    if (!operation) return;
+    const result = await post<ReserveResult>("reserve", {
+      intent: operation.intent,
+      drop: false,
+    });
+    operation.state =
+      result.outcome === "created" || result.outcome === "replayed"
+        ? "confirmed"
+        : result.outcome === "cancelled"
+          ? "cancelled"
+          : "rejected";
+    operation.receipt = result.receipt ?? operation.receipt;
+    saveOperation(operation);
+    addTimeline(
+      "Same intent retried",
+      `${result.outcome}${result.receipt ? ` · receipt ${result.receipt}` : ""}`,
     );
-    const current = controller.signal;
-    el("stop").hidden = false;
-    el("stream").textContent = "";
-    note("Checking availability…");
     try {
-      await run(
-        session,
-        live && prompt.value.trim()
-          ? prompt.value.trim()
-          : "Book " + details.guests + " guests at " + slot,
-        {
-          signal,
-          text: (delta) => {
-            if (live) el("stream").append(delta);
-          },
-          available: async () => {
-            await refresh();
-            return snapshot.available;
-          },
-          approve: async (value) => {
-            decision = true;
-            if (!snapshot.available.includes(value.slot)) {
-              note("That seating is unavailable.");
-              return false;
-            }
-            if (
-              !(await confirmAction(
-                "Reserve at " + value.slot + "?",
-                value.guests +
-                  (value.guests === 1 ? " guest" : " guests") +
-                  " · Window table · 1 booking unit",
-              ))
-            ) {
-              note("Declined. No booking request sent.");
-              return false;
-            }
-            approved = value;
-            return true;
-          },
-          reserve: async () => {
-            if (!approved) throw Error("Approval missing");
-            const answer = await post<{ intent: string }>("approve", approved);
-            signal.throwIfAborted();
-            saveOperation({
-              intent: answer.intent,
-              generation: snapshot.generation,
-              state: "pending",
-            });
-            attempted = true;
-            return commit();
-          },
-        },
-      );
-      if (!decision) note("No booking requested. See the server record.");
-      else if (approved && !attempted)
-        note("Could not register approval. No booking request sent.");
-    } catch {
+      await refresh();
       note(
-        attempted
-          ? "Assistant stopped. Check the server record."
-          : "Assistant stopped or unavailable. No booking submitted.",
+        result.outcome === "replayed"
+          ? "Same receipt returned. No additional usage."
+          : `Server decision: ${result.outcome}.`,
       );
-    } finally {
-      controller = undefined;
-      el("stop").hidden = true;
+    } catch {
+      stale = true;
+      render(snapshot);
+      if (operation?.receipt)
+        el("hint").textContent =
+          `Receipt: ${operation.receipt} | dashboard may be stale`;
+      note(
+        `${result.outcome === "replayed" ? "Same receipt returned. No additional usage." : `Server decision: ${result.outcome}.`} Status refresh failed; check status to reconcile.`,
+      );
     }
   });
-el("stop").onclick = () => controller?.abort();
-el("retry").onclick = () =>
-  task(async () => {
-    if (operation) await commit(true);
-  });
-el("check").onclick = () =>
+
+button("check").onclick = () =>
   task(async () => {
     try {
       await refresh();
-      if (operation?.state === "unknown")
-        note(
-          "Status refreshed. This intent is not in the server record; retry the same intent to reconcile it safely.",
-        );
-      else note("Server record refreshed.");
+      note(
+        operation?.state === "unknown"
+          ? "Status checked. The intent is not in the current server record; retry only this same intent to reconcile safely."
+          : "Server record refreshed.",
+      );
+      addTimeline("Status reconciled", "Read-only session snapshot received.");
     } catch (error) {
       stale = true;
       render(snapshot);
       note(
-        error instanceof Rejected
-          ? "Status refresh failed: " + error.message
-          : "Status refresh failed. Dashboard data may be stale; try Check status again.",
+        error instanceof Error
+          ? `Status refresh failed: ${error.message}`
+          : "Status refresh failed. The dashboard may be stale.",
       );
     }
   });
-el("reset").onclick = () =>
+
+button("reset").onclick = () =>
   task(async () => {
     if (
       !(await confirmAction(
-        "Start a new sandbox?",
-        "This replaces the demo session in every tab of this browser.",
+        "Start a new dinner service?",
+        "This revokes the current session and clears its reservations from this local demo.",
       ))
     )
       return;
     await post("session", { reset: true });
     saveOperation(undefined);
+    conversation = [];
+    timeline = [];
+    seenTraces.clear();
     location.reload();
   });
+
+button("stop").onclick = () => controller?.abort();
+button("stopApproval").onclick = () => controller?.abort();
+
+select("guests").onchange = () => controls();
+
 void task(async () => {
   const data = await post<Snapshot>("session");
   snapshot = data;
   const clearedOperation = data.sessionCreated === true && !!operation;
   if (clearedOperation) {
     saveOperation(undefined);
+    note(
+      "Previous operation cleared because its session is no longer available.",
+    );
   } else if (
-    operation &&
-    operation.generation &&
+    operation?.generation &&
     data.generation !== operation.generation
   ) {
     saveOperation(undefined);
@@ -563,9 +1082,6 @@ void task(async () => {
     }
   }
   render(data);
-  note(
-    clearedOperation
-      ? "Previous operation cleared because its session is no longer available."
-      : "Scripted provider · real AI Connect tool loop.",
-  );
+  if (!clearedOperation) note("Guided demo · real AI Connect tool loop.");
+  if (location.hash === "#reliability") setView("lab");
 });

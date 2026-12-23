@@ -1,12 +1,16 @@
 # TablePilot
 
-A reservation can succeed even when the visitor sees a network error. This local AI Connect example lets you interrupt an HTTP response **after** the booking commits, then retry without taking another table or spending another booking unit.
+TablePilot is a fictional restaurant reservation experience and a focused reliability lab built with TensorPass AI Connect. It demonstrates a common distributed-systems failure: a booking commits, but the response is interrupted before the visitor receives its receipt. Reconciliation and same-intent replay recover that receipt without creating another booking or charging another usage unit.
 
-[AI Connect's guidance on interrupted actions](https://github.com/tensorpass/aiconnect#actions-that-must-run-once) motivates the design. TablePilot is an independent example with fictional inventory.
+![TablePilot reservation experience](docs/media/desktop.png)
 
-## Run
+| Tablet | Mobile |
+| --- | --- |
+| ![Tablet reservation experience](docs/media/tablet.png) | ![Mobile reservation experience](docs/media/mobile.png) |
 
-Use Node.js 24 (24.11.1 or newer) or Node.js 26 or newer, plus npm. `.nvmrc` selects the tested Node.js 24.24.0 release. The CI matrix checks Node.js 24 and 26. In the extracted project directory run
+## Run locally
+
+Requirements: Node.js 24.11.1 or newer in the 24 line (or Node.js 26+), and npm. No account, browser extension, secret, or paid service is needed for the guided demo.
 
 ```sh
 npm ci
@@ -14,47 +18,114 @@ npm run build
 npm run lab
 ```
 
-Open http://127.0.0.1:4607. The lab enables response interruption on loopback only. Use `npm start` to run without the switch. Alternatively run `docker compose up --build` for a loopback-published lab with a persistent volume. The container binds internally to `0.0.0.0`; Compose publishes only to `127.0.0.1`.
+Open <http://127.0.0.1:4607>. `npm run lab` explicitly enables the controlled post-commit response interruption on loopback. `npm start` starts the application with failure injection disabled. For a persistent local Docker demo, use `docker compose up --build` (published on loopback only).
 
-## A 60-second review
+## Reproduce the signature scenario
 
-1. Leave the scripted provider and interruption checkbox selected. Request the 19:00 window table for two. Approve the details in the dialog.
-2. The server commits the reservation, starts the HTTP reply, then closes the connection before the receipt arrives. The interface shows an unknown outcome. Missing confirmation cannot establish that the operation failed.
-3. Choose **Check status**. Note the receipt prefix, one active booking and one usage unit. Hover over the receipt row for its full ID.
-4. Reload the same tab. Choose **Retry same intent**. Compare the receipt and counters. Expect two attempts, one replay, one active booking and one unit.
-5. Cancel the table. The seating reopens. Retrying the original intent never resurrects a cancellation. To book again, explicitly choose an available time and request a fresh booking.
-6. Try declining approval. No reservation attempt is recorded. Use **New sandbox** to get an independent dinner service. This changes the cookie for every tab of the current browser profile.
+1. Keep **Guided demo** selected and **Interrupt first reply** checked.
+2. Send “Book a table” and approve the shown time and party size.
+3. The server commits the booking and closes the response. The browser reports **Outcome unknown** because it did not receive an authoritative receipt.
+4. Choose **Check status**. The session record reveals the original booking and receipt.
+5. Choose **Retry same intent**. The server returns the original receipt.
+6. Open **Reliability lab**. The real SQLite-backed session view shows two attempts, one replay, one receipt, one active reservation, and one usage unit.
 
-## AI Connect
+The guided mode uses a deterministic `ProviderSession` through the SDK's actual `runConversation` loop. Its tools read availability, restaurant information and session reservations, and request reservation or cancellation. The SDK approval policy gates every mutation. Guided text and tool choices are scripted; they are not live model responses.
 
-Both modes run the official `@tensorpass/aiconnect` 0.1.26 conversation loop and tool approval rules. The default deterministic ProviderSession asks for availability and a reservation. It does not contact a live model. The SDK invokes real application tools and the API writes to SQLite.
+![Reliability lab after interrupted commit and replay](docs/media/reliability.png)
 
-For optional live use, install a compatible AI Wallet, connect a supported test account and authorize the local site. If needed, set PUBLIC_SITE_KEY in a local .env file before starting the lab. Use only a public site key. Never enter provider keys or personal data here. Select **AI Wallet**, connect and enter “Please check availability and book a window table for two at 19:00.” The prompt overrides the selector defaults. Verify the actual time and party size in the approval dialog. Each request is a separate turn. Model text may stream. Server receipts determine outcomes. A live account may incur provider usage. Live wallet behavior has not been verified in this environment.
+[Watch the recorded browser walkthrough](docs/media/recovery-walkthrough.webm). It was captured from a real local browser session using the guided provider; it is not a screenshot slideshow.
 
-## Design
+## TensorPass AI Connect
 
-- **src/assistant.ts** provides read-only availability and approval-gated booking. Each turn can request at most one booking approval. Time and party size are validated. Model tool IDs are independent from business operations.
-- **src/browser.ts** stores the server-issued intent and session generation in sessionStorage before issuing the write. A refresh in that tab preserves the retry key. An unresolved operation blocks a new booking until the same intent is retried or status reconciliation finds its receipt. A retry never asks a model to recreate the operation. A timeout or Stop cannot undo a write already sent. A failed dashboard refresh is reported separately from a confirmed write and leaves the dashboard marked stale.
-- **src/server.ts** issues one-hour HttpOnly SameSite sessions, checks request origin when present, requires a custom JSON header and limits request bodies to 2,048 bytes. Runtime configuration validates ports, paths and rate limits. The local limiter permits 30 API requests per session per minute by default. New sessions have a separate per-address bucket. HTTP 429 includes Retry-After.
-- **src/ledger.ts** binds the immutable selection to the session and a random two-minute approval. An immediate SQLite transaction checks for an existing receipt before expiry, quota and inventory. The unique active-slot index protects inventory. Booking, usage and success event commit together. Cancellations keep the usage record. Events show server decision time before commit in milliseconds and abbreviated trace IDs.
+The installed dependency is `@tensorpass/aiconnect` 0.1.26. Both modes use the official SDK conversation loop, ToolSource discovery and execution, streaming callbacks, cancellation signal, and approval policy.
 
-Each session owns a separate fictional restaurant with six slots and three lifetime booking units. Concurrent requests compete **inside the same sandbox**. Usage counts successful bookings, not tokens, model cost or provider charges. The attempt count covers recognized reservation decisions, excluding invalid requests, preflight reads, cancellations and rolled-back transactions.
+- **Guided demo** needs no credentials and is deterministic.
+- **Live AI Connect** obtains a `ProviderSession` from the official client. In a browser without the extension, documented web-account sign-in is available for supported accounts. A configured public site key can enable limited TensorPass free answers where offered. These are optional; no credential is shipped in the repository.
+- Live provider execution was not verified in this environment because no account authorization or site key was supplied. The UI identifies this mode and surfaces connection/provider failures. No scripted output is presented as live.
 
-## Verify
+References: [AI Connect client](https://tensorpass.app/docs/reference/core/client), [web accounts](https://tensorpass.app/docs/providers/web-accounts), [site key quickstart](https://tensorpass.app/docs/quickstart/site-key), [SDK repository](https://github.com/tensorpass/aiconnect).
 
-```sh
-npm run check
-npm test
-npx playwright install chromium
-npm run e2e
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser[Browser UI and local presentation state]
+  SDK[AI Connect runConversation and approval policy]
+  Tools[TablePilot ToolSource]
+  HTTP[Native Node.js HTTP API]
+  Ledger[SQLite ledger and constraints]
+  Browser --> SDK --> Tools --> HTTP --> Ledger
+  HTTP --> Tools
+  Tools --> SDK --> Browser
 ```
 
-The browser suite expects an existing build and starts an isolated server on port 4610. Set CHROMIUM to an executable path to use a locally installed Chromium. The API tests use ephemeral ports. They exercise a truncated reply, eight retries, 100 competing approved intents, quota boundaries, cancellation, isolation, rollback and database reopen. This is a correctness test of one Node process with synchronous SQLite writes. It makes no distributed performance claim.
+```mermaid
+sequenceDiagram
+  participant U as Visitor
+  participant B as Browser and AI Connect
+  participant A as HTTP API
+  participant D as SQLite
+  U->>B: Ask to reserve
+  B->>A: Read availability
+  A->>D: Read current session inventory
+  B->>U: Present exact action for approval
+  U->>B: Approve
+  B->>A: Submit approved intent
+  A->>D: BEGIN IMMEDIATE; reserve slot and record usage
+  D-->>A: Commit receipt
+  A--xB: Response interrupted after commit
+  B->>A: Reconcile or replay same intent
+  A->>D: Read committed intent and original receipt
+  D-->>B: Original receipt; no extra usage
+```
 
-## Boundaries
+## Guarantees and boundaries
 
-Keep this lab local. Fault injection is disabled by default; `npm run lab` enables it only on loopback, and the supplied Compose setup publishes its isolated container only on loopback. Do not expose the container port publicly. The server validates a session-bound approval record but trusts its own first-party client to obtain human consent. A client controlling its session can call /approve directly. Production writes would need authenticated principals, independently verifiable approval and an authorization policy. Session creation resets inventory and quota by design. Rate limits are in memory. Expired sessions are cleaned up on new session creation.
+- SQLite transaction commits the reservation and usage record together. A usage-write failure rolls back the reservation.
+- A session-bound intent is idempotent within its authorized session. Replaying a committed intent returns its original receipt and does not consume another unit.
+- Intent identity is explicit. A new approved intent is a new business operation, even when reservation details match.
+- Approval, session and sandbox generation checks authorize writes. An operation ID by itself is not authorization. Reset revokes the prior session.
+- A missing HTTP response is an unknown outcome until status reconciliation or same-intent replay provides an authoritative result. The UI does not automatically retry a write.
+- Cancellation releases the table while retaining the original usage record.
+- Local fault injection closes the response after commit. It is only enabled by the lab entry point and restricted by runtime configuration.
 
-The guarantee is limited to a stable server-issued intent in one live session and the local SQLite database: a committed intent returns its original receipt without consuming another unit. A fresh intent is a new operation, even with identical booking details. An expired or replaced session cannot replay another session's intent. A real external booking provider would need downstream idempotency or reconciliation because the local transaction cannot cover a remote side effect. No changes are made to TensorPass or AI Wallet.
+The demo uses one Node.js process and SQLite. It is not a multi-instance deployment design. It has no production identity provider, real restaurant inventory, payments, provider token/cost accounting, or production monitoring. Dashboard event history is bounded/session-scoped. Provider-reported usage is not invented or displayed.
 
-OpenAI Codex assisted with the implementation, tests and documentation.
+## Quality checks
+
+```sh
+npm audit --audit-level=high
+npm run check
+npm run build
+npm test
+npm run e2e
+npm run lab
+docker compose config
+docker compose build
+```
+
+`npm test` covers SDK tool-loop behavior, approval, provider/tool failures, concurrency, rollback, idempotent replay, session isolation, persistence, request validation, and fault-injection boundaries. Playwright exercises interruption recovery, cancellation, refresh failure, reset, and mobile interaction. Docker uses a named volume; do not remove it to reset a demonstration database.
+
+To recapture screenshots and the genuine local walkthrough after building, run `node scripts/capture.mjs`. Artifacts are written to `docs/media/` using isolated in-memory data.
+
+## Configuration
+
+| Variable | Default / purpose |
+| --- | --- |
+| `PORT` | `4607` for `npm run lab`; validated TCP port |
+| `BIND` | `127.0.0.1` locally; container binds internally to `0.0.0.0` |
+| `DB_PATH` | Local SQLite file; `:memory:` for isolated checks |
+| `RATE_LIMIT` | Validated per-session request limit |
+| `FAULTS` | Disabled normally; lab entry point explicitly enables the demo interruption |
+| `PUBLIC_SITE_KEY` | Optional public TensorPass site key for supported free-answer behavior |
+
+Keep private credentials in local environment configuration. The live account flow stores credentials in the browser origin according to the SDK web-account behavior; only use it with an account and browser profile you choose.
+
+## Engineering notes
+
+- [Node.js version policy](.nvmrc) aligns the local runtime, Docker and CI.
+- The modular monolith keeps transport, request validation, reservation ledger, and SDK orchestration small and directly inspectable.
+- No ORM, queue, cache, or service split is needed for this single-process demonstration.
+- Contributions and review should preserve the transaction invariant and add a regression test for every changed failure boundary.
+
+AI assistance was used during implementation and review. All included behavior and verification claims are based on the repository and commands actually run; live provider claims are explicitly withheld.

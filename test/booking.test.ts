@@ -22,15 +22,21 @@ test("SDK reads availability and requests the exact selection before executing",
       calls.push("read");
       return slots;
     },
-    approve: async (value) => {
-      assert.deepEqual(value, table);
+    restaurant: async () => ({ name: "The Orchard" }),
+    status: async () => ({ bookings: [] }),
+    approve: async (action) => {
+      assert.equal(action.kind, "reservation");
+      if (action.kind === "reservation")
+        assert.deepEqual(action.selection, table);
       calls.push("ask");
       return true;
     },
-    reserve: async () => {
+    reserve: async (value) => {
+      assert.deepEqual(value, table);
       calls.push("write");
       return "created";
     },
+    cancel: async () => ({ outcome: "cancelled" }),
   });
   assert.deepEqual(calls, ["read", "ask", "write"]);
 });
@@ -38,8 +44,11 @@ test("SDK decline skips the write", async () => {
   let calls = 0;
   await run(scripted(table), "book", {
     available: async () => slots,
+    restaurant: async () => ({ name: "The Orchard" }),
+    status: async () => ({ bookings: [] }),
     approve: async () => false,
     reserve: async () => String(++calls),
+    cancel: async () => ({ outcome: "cancelled" }),
   });
   assert.equal(calls, 0);
 });
