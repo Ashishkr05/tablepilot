@@ -64,9 +64,9 @@ test("read-only assistant questions remain available after booking and at quota"
   }
 
   for (const [question, answer] of [
-    ["What dinner times are available?", "These dinner times are open"],
-    ["Tell me about The Orchard.", "The Orchard:"],
-    ["What is my reservation status?", "The server record shows confirmed"],
+    ["What dinner times are available?", "I can offer"],
+    ["Tell me about The Orchard.", "The Orchard is at"],
+    ["What is my reservation status?", "Your reservation is confirmed"],
   ]) {
     await page.locator("#prompt").fill(question);
     await expect(page.locator("#book")).toBeEnabled();
@@ -85,6 +85,50 @@ test("read-only assistant questions remain available after booking and at quota"
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(page.locator("#units")).toHaveText("3");
   await expect(page.locator("#attempts")).toHaveText("3");
+});
+
+test("long conversation stays in the page flow and remains scrollable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const questions = [
+    "What dinner times are available?",
+    "Tell me about The Orchard.",
+    "What is my reservation status?",
+    "Which times are open this evening?",
+    "What is the restaurant address?",
+    "Can you check my reservation status?",
+  ];
+  for (let index = 0; index < questions.length; index += 1) {
+    await page.locator("#prompt").fill(questions[index]);
+    await page.locator("#book").click();
+    await expect(page.locator("#conversation .user-line")).toHaveCount(index + 1);
+    await expect(page.locator("#book")).toBeEnabled();
+  }
+
+  const conversation = page.locator("#conversation");
+  await expect(conversation.locator(".user-line")).toHaveCount(questions.length);
+  await expect(conversation.locator(".assistant-line")).toHaveCount(
+    questions.length,
+  );
+  for (const question of questions)
+    await expect(conversation).toContainText(question);
+  const layout = await conversation.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }));
+  expect(layout.scrollHeight).toBeLessThanOrEqual(layout.clientHeight);
+  expect(layout.overflowY).toBe("visible");
+
+  await conversation.scrollIntoViewIfNeeded();
+  const before = await page.evaluate(() => window.scrollY);
+  const box = await conversation.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(before);
 });
 
 test("recover after interrupted commit and replay after refresh", async ({

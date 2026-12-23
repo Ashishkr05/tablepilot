@@ -304,7 +304,7 @@ h1 em {
   align-items: flex-start;
   gap: 10px;
   color: #777b70;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.65;
 }
 .footnote-icon {
@@ -349,7 +349,7 @@ h1 em {
 .card-intro {
   margin-bottom: 25px;
   color: #777b71;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
 }
 .booking-fields {
@@ -385,7 +385,7 @@ h1 em {
   background: var(--white);
   color: #51594f;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 13px;
   transition:
     background 0.16s ease,
     border-color 0.16s ease,
@@ -416,7 +416,7 @@ h1 em {
   min-width: 0;
   flex-direction: column;
   color: #424a40;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 .select-label select {
@@ -431,7 +431,7 @@ h1 em {
   background: #fffefa
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23626f61' stroke-width='1.4'/%3E%3C/svg%3E")
     no-repeat right 12px center;
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 .provider-select > span {
@@ -464,13 +464,13 @@ h1 em {
   margin: 0 0 2px;
   color: #344338;
   font:
-    600 12px "Segoe UI",
+    600 14px "Segoe UI",
     sans-serif;
 }
 .assistant-heading p {
   margin: 0;
   color: #878a80;
-  font-size: 10px;
+  font-size: 12px;
 }
 .assistant-live-dot {
   margin-left: auto;
@@ -481,21 +481,21 @@ h1 em {
 }
 .conversation {
   display: flex;
-  max-height: 196px;
+  min-width: 0;
   margin: 17px 0 10px;
   flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
+  gap: 9px;
 }
 .chat-line {
   max-width: 93%;
   margin: 0;
-  padding: 10px 13px;
+  padding: 11px 14px;
   border-radius: 2px 10px 10px 10px;
-  font-size: 11px;
+  font-size: 14px;
   line-height: 1.65;
-  white-space: pre-wrap;
+  white-space: pre-line;
   overflow-wrap: anywhere;
+  text-align: left;
 }
 .assistant-line {
   align-self: flex-start;
@@ -521,7 +521,7 @@ h1 em {
   color: #60705f;
   background: transparent;
   cursor: pointer;
-  font-size: 9px;
+  font-size: 12px;
 }
 .quick-prompts button:hover {
   background: #f0f3ed;
@@ -546,7 +546,7 @@ h1 em {
   outline: 0;
   color: var(--ink);
   background: transparent;
-  font-size: 11px;
+  font-size: 14px;
   line-height: 1.5;
 }
 .composer textarea:focus-visible {
@@ -565,7 +565,7 @@ h1 em {
   background: var(--forest);
   color: white;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 13px;
   font-weight: 600;
 }
 .send-button:hover:not(:disabled),
@@ -583,7 +583,7 @@ h1 em {
   background: var(--clay-soft);
   color: #8a5139;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 12px;
 }
 .assistant-meta {
   display: flex;
@@ -592,7 +592,7 @@ h1 em {
   gap: 9px;
   margin-top: 9px;
   color: #888b81;
-  font-size: 9px;
+  font-size: 11px;
 }
 .failure-toggle {
   display: inline-flex;
@@ -608,7 +608,7 @@ h1 em {
   min-height: 16px;
   margin: 8px 0 0;
   color: #65715f;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.55;
 }
 .connection-box {
@@ -632,12 +632,12 @@ h1 em {
 }
 .connection-heading strong {
   color: var(--forest);
-  font-size: 11px;
+  font-size: 13px;
 }
 .connection-heading div > span {
   margin-top: 3px;
   color: #727a6f;
-  font-size: 9px;
+  font-size: 11px;
 }
 .connection-main {
   margin: 11px 0 0;
@@ -646,7 +646,7 @@ h1 em {
   background: transparent;
   color: var(--forest);
   cursor: pointer;
-  font-size: 10px;
+  font-size: 12px;
 }
 .account-options {
   display: flex;
@@ -665,8 +665,8 @@ h1 em {
 .connection-footnote {
   margin: 10px 0 0;
   color: #83887d;
-  font-size: 9px;
-  line-height: 1.5;
+  font-size: 11px;
+  line-height: 1.6;
 }
 .recovery-actions {
   display: flex;
@@ -682,7 +682,7 @@ h1 em {
   background: none;
   color: #60715e;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 12px;
 }
 .quiet-button:hover:not(:disabled) {
   color: var(--clay);
@@ -694,8 +694,8 @@ h1 em {
 .recovery-caption {
   margin: 9px 0 0;
   color: #98998f;
-  font-size: 9px;
-  line-height: 1.5;
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .reservation-record {
@@ -1204,7 +1204,7 @@ dialog #details {
   }
   .nav-tab {
     padding: 9px 9px;
-    font-size: 10px;
+    font-size: 11px;
   }
   .reserve-view,
   .lab-view {
@@ -1223,7 +1223,7 @@ dialog #details {
   }
   .welcome-lede {
     margin-bottom: 18px;
-    font-size: 12px;
+    font-size: 14px;
   }
   .restaurant-art {
     max-width: none;
@@ -1283,7 +1283,7 @@ dialog #details {
 @media (max-width: 420px) {
   .nav-tab {
     padding: 8px 7px;
-    font-size: 9px;
+    font-size: 10px;
   }
   .card-topline {
     font-size: 8px;
@@ -1300,6 +1300,15 @@ dialog #details {
   .assistant-meta {
     align-items: flex-start;
     flex-direction: column;
+  }
+  .composer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .composer textarea,
+  .send-button,
+  .stop-button {
+    width: 100%;
   }
   .event-table-head,
   .event-row {

@@ -132,16 +132,16 @@ export function scripted(
           const parsed: unknown = JSON.parse(textOf(result.content));
           if (result.name === "check_availability" && Array.isArray(parsed))
             content = parsed.length
-              ? `These dinner times are open: ${parsed.join(", ")}. Which works for you?`
+              ? `I can offer ${parsed.join(", ")}. Which time suits you?`
               : "There are no open dinner times right now.";
           const data = recordOf(parsed);
           if (result.name === "check_availability" && !Array.isArray(parsed))
             content =
               Array.isArray(data.available) && data.available.length
-                ? `These dinner times are open: ${data.available.join(", ")}. Which works for you?`
+                ? `I can offer ${data.available.join(", ")}. Which time suits you?`
                 : "There are no open dinner times right now.";
           else if (result.name === "restaurant_information")
-            content = `${String(data.name ?? "The Orchard")}: ${String(data.address ?? "118 Orchard Street")}. Dinner service offers window seating for parties of one to four.`;
+            content = `${String(data.name ?? "The Orchard")} is at ${String(data.address ?? "118 Orchard Street")}. We have window seating for parties of one to four.`;
           else if (result.name === "reservation_status") {
             const bookings = Array.isArray(data.bookings)
               ? data.bookings.map(recordOf)
@@ -156,12 +156,12 @@ export function scripted(
                         booking.active === 1 || booking.active === true,
                     );
             content = found
-              ? `The server record shows ${found.active ? "confirmed" : "cancelled"} for ${String(found.slot)}, receipt ${String(found.receipt)}.`
+              ? `Your reservation is ${found.active ? "confirmed" : "cancelled"} for ${String(found.slot)}. Your receipt is ${String(found.receipt)}.`
               : "I couldn't find that reservation in this session.";
           } else if (result.name === "cancel_reservation")
             content =
               data.outcome === "cancelled"
-                ? `The reservation is cancelled. Receipt ${String(data.receipt ?? "confirmed")} remains in the usage ledger.`
+                ? `Your reservation is cancelled. The table is available again.`
                 : "The server did not confirm the cancellation.";
           else if (result.name === "reserve_table")
             content =
@@ -218,7 +218,7 @@ export function scripted(
   };
 }
 
-const system =
+export const assistantInstructions =
   "You are the reservation assistant for The Orchard, a fictional neighborhood restaurant. Be warm, concise and accurate. Use restaurant_information for restaurant questions, check_availability before suggesting times, and reservation_status for booking questions. Ask only for details needed to proceed. Never claim a reservation or cancellation succeeded unless its tool returns a confirmed server result. A reserve_table or cancel_reservation call requires the human approval step. Do not infer booking success from your own text.";
 
 export function run(
@@ -326,7 +326,7 @@ export function run(
     messages: history.length
       ? [...history, { role: "user", content: prompt }]
       : [
-          { role: "system", content: system },
+          { role: "system", content: assistantInstructions },
           { role: "user", content: prompt },
         ],
     approval: {

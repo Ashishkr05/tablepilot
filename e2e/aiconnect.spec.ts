@@ -70,7 +70,7 @@ test("OpenRouter connects only after exchange and restores after reload", async 
   await expect.poll(() => popup.isClosed()).toBe(true);
 
   await page.reload();
-  await page.getByLabel("Assistant mode").selectOption("live");
+  await expect(page.getByLabel("Assistant mode")).toHaveValue("live");
   await expect(page.locator("#connectionStatus")).toContainText(
     "Answering with OpenRouter",
   );

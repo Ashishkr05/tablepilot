@@ -7,6 +7,7 @@ import {
   type WebAccountId,
 } from "@tensorpass/aiconnect";
 import {
+  assistantInstructions,
   run,
   scripted,
   type ApprovalAction,
@@ -20,6 +21,15 @@ const select = (id: string) => el(id) as HTMLSelectElement;
 const dialog = document.querySelector("dialog")!;
 const prompt = el("prompt") as HTMLTextAreaElement;
 const operationKey = "tp-operation-v3";
+const modeKey = "tablepilot-assistant-mode-v1";
+
+function preferredMode(): "script" | "live" {
+  try {
+    return localStorage.getItem(modeKey) === "live" ? "live" : "script";
+  } catch {
+    return "script";
+  }
+}
 
 type Operation = {
   intent: string;
@@ -143,7 +153,7 @@ function controls() {
   button("book").disabled = busy || (!message && !directReservationReady);
   const guests = select("guests").value;
   el("bookLabel").textContent = message
-    ? "Ask assistant"
+    ? "Ask the host"
     : slot
       ? `Reserve for ${guests} at ${slot}`
       : "Choose a time";
@@ -281,13 +291,28 @@ function renderConversation() {
     target.append(welcome);
     return;
   }
-  for (const message of entries.slice(-12)) {
+  for (const message of entries) {
     const line = document.createElement("p");
     line.className = `chat-line ${message.role}-line`;
     line.textContent = contentText(message.content);
     target.append(line);
   }
-  target.scrollTop = target.scrollHeight;
+}
+
+function rememberConversation(
+  priorHistory: ChatMessage[],
+  input: string,
+  additions: ChatMessage[],
+) {
+  const instructions =
+    priorHistory.find((message) => message.role === "system") ??
+    ({ role: "system", content: assistantInstructions } satisfies ChatMessage);
+  const turns = [
+    ...priorHistory.filter((message) => message.role !== "system"),
+    { role: "user", content: input } satisfies ChatMessage,
+    ...additions.filter((message) => message.role !== "system"),
+  ];
+  conversation = [instructions, ...turns.slice(-38)];
 }
 
 function render(data: Snapshot) {
@@ -774,6 +799,8 @@ async function startAssistant(
   streamed.className = "chat-line assistant-line";
   let streamedText = "";
   const transcript = el("conversation");
+  const priorHistory = conversation;
+  if (!priorHistory.length) transcript.replaceChildren();
   if (input) {
     const userLine = document.createElement("p");
     userLine.className = "chat-line user-line";
@@ -804,7 +831,6 @@ async function startAssistant(
       el("modeDescription").textContent =
         "Guided demo · no account or extension needed";
     }
-    const priorHistory = conversation;
     const next = await run(
       session,
       input,
@@ -813,7 +839,6 @@ async function startAssistant(
         text: (delta) => {
           streamedText += delta;
           streamed.textContent = streamedText;
-          transcript.scrollTop = transcript.scrollHeight;
         },
         onToolCall: (call) => addTimeline("Tool requested", call.name),
         onToolResult: (call, result) => {
@@ -936,11 +961,16 @@ async function startAssistant(
       },
       priorHistory,
     );
-    const systemMessage = next.find((entry) => entry.role === "system");
-    const dialogue = next.filter((entry) => entry.role !== "system").slice(-38);
-    conversation = systemMessage ? [systemMessage, ...dialogue] : dialogue;
-    renderConversation();
-    if (!streamedText) streamed.remove();
+    rememberConversation(priorHistory, input, next);
+    if (!streamedText) {
+      const reply = next
+        .filter((entry) => entry.role === "assistant")
+        .map((entry) => contentText(entry.content))
+        .filter((text) => text.trim())
+        .at(-1);
+      if (reply) streamed.textContent = reply;
+      else streamed.remove();
+    }
     if (mutationMessage)
       note(mutationMessage);
     else if (businessOutcome === "sandbox_changed")
@@ -974,14 +1004,12 @@ async function startAssistant(
         `${providerName} · conversation complete. Server booking records remain authoritative.`,
       );
   } catch (error) {
-    if (streamedText) {
-      const interrupted: ChatMessage = {
-        role: "assistant",
-        content: streamedText,
-      };
-      conversation = [...conversation, interrupted].slice(-40);
-      renderConversation();
-    }
+    rememberConversation(
+      conversation,
+      input,
+      streamedText ? [{ role: "assistant", content: streamedText }] : [],
+    );
+    if (!streamedText) streamed.remove();
     if (controller.signal.aborted) {
       note(
         "Assistant stopped. A submitted reservation may still complete; check status before retrying.",
@@ -1032,6 +1060,11 @@ button("backToReserve").onclick = () => setView("reserve");
 
 select("mode").onchange = () => {
   const live = select("mode").value === "live";
+  try {
+    localStorage.setItem(modeKey, live ? "live" : "script");
+  } catch {
+    // The mode still works for this page if storage is unavailable.
+  }
   el("wallet").hidden = !live;
   el("modeDescription").textContent = live
     ? "AI Connect · extension-free options available"
@@ -1166,6 +1199,7 @@ button("reset").onclick = () =>
     });
     saveOperation(undefined);
     conversation = [];
+    renderConversation();
     timeline = [];
     seenTraces.clear();
     location.reload();
@@ -1179,6 +1213,11 @@ select("guests").onchange = () => controls();
 void task(async () => {
   const data = await post<Snapshot>("session");
   snapshot = data;
+  const mode = preferredMode();
+  if (mode === "live") {
+    select("mode").value = mode;
+    el("wallet").hidden = false;
+  }
   const clearedOperation = data.sessionCreated === true && !!operation;
   if (clearedOperation) {
     saveOperation(undefined);
@@ -1209,5 +1248,16 @@ void task(async () => {
   }
   render(data);
   if (!clearedOperation) note("Guided demo · scripted replies, SDK tools.");
+  if (mode === "live") {
+    wallet();
+    if (!clearedOperation) {
+      const state = client?.state;
+      note(
+        state?.status === "connected"
+          ? `${state.providerName} is ready. Ask the assistant when you’re ready.`
+          : "AI Connect is selected. Choose an answer source above.",
+      );
+    }
+  }
   if (location.hash === "#reliability") setView("lab");
 });
