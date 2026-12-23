@@ -80,7 +80,7 @@ sequenceDiagram
   A--xB: Response interrupted after commit
   B->>A: Reconcile or replay same intent
   A->>D: Read committed intent and original receipt
-  D-->>B: Original receipt; no extra usage
+  D-->>B: Original receipt, with no extra usage
 ```
 
 ## Guarantees and boundaries
