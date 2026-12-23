@@ -75,7 +75,7 @@ sequenceDiagram
   B->>U: Present exact action for approval
   U->>B: Approve
   B->>A: Submit approved intent
-  A->>D: BEGIN IMMEDIATE; reserve slot and record usage
+  A->>D: Write reservation and usage in one transaction
   D-->>A: Commit receipt
   A--xB: Response interrupted after commit
   B->>A: Reconcile or replay same intent
