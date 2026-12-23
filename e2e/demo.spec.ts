@@ -87,6 +87,40 @@ test("read-only assistant questions remain available after booking and at quota"
   await expect(page.locator("#attempts")).toHaveText("3");
 });
 
+test("guided demo asks for matching controls when typed booking details differ", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#prompt").fill("Book for four at 20:00");
+  await page.locator("#book").click();
+  await expect(
+    page.locator("#conversation .assistant-line").last(),
+  ).toContainText("The form is set to 19:00 for 2 guests");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.locator("#units")).toHaveText("0");
+  await expect(page.locator("#attempts")).toHaveText("0");
+});
+
+test("guided demo understands evening time phrases without changing the selected booking", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#prompt").fill("Book a table at 8 pm for 2");
+  await page.locator("#book").click();
+  await expect(
+    page.locator("#conversation .assistant-line").last(),
+  ).toContainText("The form is set to 19:00 for 2 guests");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.locator("#units")).toHaveText("0");
+
+  await page.locator("#prompt").fill("Reserve a table for 19:00");
+  await page.locator("#book").click();
+  await expect(page.locator("#action")).toHaveText("Reserve 19:00?");
+  await expect(page.locator("#details")).toContainText("2 guests");
+  await page.getByText("Not now", { exact: true }).click();
+  await expect(page.locator("#units")).toHaveText("0");
+});
+
 test("long conversation stays in the page flow and remains scrollable", async ({
   page,
 }) => {
@@ -157,6 +191,169 @@ test("recover after interrupted commit and replay after refresh", async ({
   await expect(page.locator("#attempts")).toHaveText("3");
   await expect(page.locator("#active")).toHaveText("0");
 });
+
+test("a previous reservation does not hide the latest unresolved operation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  await page.getByRole("button", { name: "18:00, available" }).click();
+  await page.locator("#book").click();
+  await page.getByRole("button", { name: "Approve action" }).click();
+  await expect(page.locator("#active")).toHaveText("1");
+
+  await page.getByRole("button", { name: "18:30, available" }).click();
+  await page.check("#drop");
+  await page.locator("#book").click();
+  await page.getByRole("button", { name: "Approve action" }).click();
+  await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await expect(page.locator("#note")).toContainText("outcome unknown");
+  await expect(page.locator("#active")).toHaveText("1");
+  await expect(page.locator("#units")).toHaveText("1");
+});
+
+test("an expired same-intent retry releases the unresolved booking state", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.route("**/reserve", async (route) => {
+    await route.fulfill({
+      status: 500,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: "Connection interrupted" }),
+    });
+  });
+  await page.locator("#book").click();
+  await page.getByRole("button", { name: "Approve action" }).click();
+  await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await expect(page.locator("#book")).toBeDisabled();
+
+  await page.unroute("**/reserve");
+  await page.route("**/reserve", (route) =>
+    route.fulfill({
+      status: 410,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: "Approval expired" }),
+    }),
+  );
+  await page.locator("#retry").click();
+  await expect(page.locator("#note")).toContainText(/approval expired/i);
+  await expect(page.locator("#retry")).toBeDisabled();
+  await expect(page.locator("#book")).toBeEnabled();
+  await expect(page.locator("#units")).toHaveText("0");
+  await expect(page.locator("#attempts")).toHaveText("0");
+});
+
+test("a failed HTTP response cannot claim a reservation was created", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.route("**/reserve", (route) =>
+    route.fulfill({
+      status: 500,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ outcome: "created", receipt: "untrusted-receipt" }),
+    }),
+  );
+
+  await page.locator("#book").click();
+  await page.getByRole("button", { name: "Approve action" }).click();
+
+  await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await expect(page.locator("#note")).toContainText("outcome unknown");
+  await expect(page.locator("#units")).toHaveText("0");
+  await expect(page.locator("#attempts")).toHaveText("0");
+  await expect(page.locator("#hint")).not.toContainText("untrusted-receipt");
+});
+
+test("occupied retry reconciles the operation and allows a different table", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  const firstTab = await context.newPage();
+  const secondTab = await context.newPage();
+  try {
+    await firstTab.goto("/");
+    await secondTab.goto("/");
+    await firstTab.route("**/reserve", (route) =>
+      route.fulfill({
+        status: 500,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ error: "Connection interrupted" }),
+      }),
+    );
+    await firstTab.locator("#book").click();
+    await firstTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(firstTab.locator("#state")).toHaveText("Outcome unknown");
+    await firstTab.unroute("**/reserve");
+
+    await secondTab.locator("#book").click();
+    await secondTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(secondTab.locator("#units")).toHaveText("1");
+
+    await firstTab.locator("#retry").click();
+    await expect(firstTab.locator("#note")).toContainText(/just taken/i);
+    await expect(firstTab.locator("#retry")).toBeDisabled();
+    await expect(firstTab.locator("#units")).toHaveText("1");
+    await expect(
+      firstTab.getByRole("button", { name: "19:00, unavailable" }),
+    ).toBeDisabled();
+
+    await firstTab.getByRole("button", { name: "19:30, available" }).click();
+    await firstTab.locator("#book").click();
+    await firstTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(firstTab.locator("#units")).toHaveText("2");
+  } finally {
+    await context.close();
+  }
+});
+
+test("quota rejection clears an unresolved intent and keeps read-only questions usable", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  const firstTab = await context.newPage();
+  const secondTab = await context.newPage();
+  try {
+    await firstTab.goto("/");
+    await secondTab.goto("/");
+    await firstTab.route("**/reserve", (route) =>
+      route.fulfill({
+        status: 500,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ error: "Connection interrupted" }),
+      }),
+    );
+    await firstTab.locator("#book").click();
+    await firstTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(firstTab.locator("#state")).toHaveText("Outcome unknown");
+    await firstTab.unroute("**/reserve");
+
+    for (const time of ["19:00", "18:00", "18:30"]) {
+      await secondTab.getByRole("button", { name: `${time}, available` }).click();
+      await secondTab.locator("#book").click();
+      await secondTab.getByRole("button", { name: "Approve action" }).click();
+    }
+    await expect(secondTab.locator("#units")).toHaveText("3");
+
+    await firstTab.locator("#retry").click();
+    await expect(firstTab.locator("#note")).toContainText(
+      /no booking units left \(0 remaining\)/i,
+    );
+    await expect(firstTab.locator("#retry")).toBeDisabled();
+    await expect(firstTab.locator("#units")).toHaveText("3");
+
+    await firstTab.locator("#prompt").fill("What is the restaurant address?");
+    await firstTab.locator("#book").click();
+    await expect(
+      firstTab.locator("#conversation .assistant-line").last(),
+    ).toContainText("The Orchard is at");
+    await expect(firstTab.locator("#units")).toHaveText("3");
+  } finally {
+    await context.close();
+  }
+});
+
 test("phone layout, decline and normal commit", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 780 });
   await page.goto("/");

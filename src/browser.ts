@@ -10,6 +10,7 @@ import {
   assistantInstructions,
   run,
   scripted,
+  trimConversationHistory,
   type ApprovalAction,
   type Scenario,
 } from "./assistant.ts";
@@ -38,7 +39,12 @@ type Operation = {
   receipt?: string;
 };
 type TimelineEntry = { title: string; detail: string; at: number };
-type ReserveResult = { outcome: string; receipt?: string; trace?: string };
+type ReserveResult = {
+  outcome: string;
+  receipt?: string;
+  trace?: string;
+  message?: string;
+};
 type MessageContent = ChatMessage["content"] | ToolResultPart[];
 
 function contentText(content: MessageContent): string {
@@ -86,11 +92,19 @@ const seenTraces = new Set<string>();
 
 class Rejected extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  readonly outcome?: string;
+  constructor(message: string, status: number, outcome?: string) {
     super(message);
     this.status = status;
+    this.outcome = outcome;
   }
 }
+
+const reservationOutcomes = new Set([
+  "occupied",
+  "quota exhausted",
+  "expired",
+]);
 
 function note(message: string) {
   el("note").textContent = message;
@@ -123,17 +137,32 @@ async function post<T>(path: string, data: object = {}): Promise<T> {
     body: JSON.stringify(data),
     signal: AbortSignal.timeout(8000),
   });
-  let result: Record<string, unknown>;
+  let payload: unknown;
   try {
-    result = (await response.json()) as Record<string, unknown>;
+    payload = await response.json();
   } catch {
     throw new Error("The server reply was interrupted.");
   }
-  if (!response.ok)
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    Array.isArray(payload)
+  ) {
+    if (response.ok) throw new Error("The server returned an unreadable response.");
+    throw new Rejected("Request rejected", response.status);
+  }
+  const result = payload as Record<string, unknown>;
+  if (!response.ok) {
+    const outcome =
+      typeof result.outcome === "string" && reservationOutcomes.has(result.outcome)
+        ? result.outcome
+        : undefined;
     throw new Rejected(
       typeof result.error === "string" ? result.error : "Request rejected",
       response.status,
+      outcome,
     );
+  }
   return result as T;
 }
 
@@ -299,6 +328,11 @@ function renderConversation() {
   }
 }
 
+function clearConversation() {
+  conversation = [];
+  renderConversation();
+}
+
 function rememberConversation(
   priorHistory: ChatMessage[],
   input: string,
@@ -312,7 +346,7 @@ function rememberConversation(
     { role: "user", content: input } satisfies ChatMessage,
     ...additions.filter((message) => message.role !== "system"),
   ];
-  conversation = [instructions, ...turns.slice(-38)];
+  conversation = trimConversationHistory([instructions, ...turns]);
 }
 
 function render(data: Snapshot) {
@@ -341,17 +375,18 @@ function render(data: Snapshot) {
     operation?.state === "pending" || operation?.state === "unknown";
   const confirmedReceipt =
     operation?.state === "confirmed" && operation.receipt;
-  el("state").textContent =
-    active || confirmedReceipt
+  el("state").textContent = unresolved
+    ? "Outcome unknown"
+    : active || confirmedReceipt
       ? "Reservation confirmed"
-      : unresolved
-        ? "Outcome unknown"
-        : data.attempts
-          ? "No active reservations"
-          : "Ready to plan your evening";
+      : data.attempts
+        ? "No active reservations"
+        : "Ready to plan your evening";
   el("hint").textContent = stale
     ? "Dashboard may be stale. Check status to refresh."
-    : "Your booking record is read directly from the reservation service.";
+    : unresolved && active
+      ? `${active} earlier reservation${active === 1 ? " is" : "s are"} confirmed. The latest request still needs reconciliation.`
+      : "Your booking record is read directly from the reservation service.";
   el("quota").textContent = `${quota - data.units} of ${quota} units left`;
   el("quotaTrack").style.width =
     `${Math.min(100, (data.units / quota) * 100)}%`;
@@ -455,6 +490,98 @@ async function refresh() {
   render(data);
 }
 
+async function handleReservationFailure(
+  error: unknown,
+  current: Operation,
+): Promise<ReserveResult> {
+  const status = error instanceof Rejected ? error.status : 0;
+  const outcome = error instanceof Rejected ? error.outcome : undefined;
+  const reason = error instanceof Error ? error.message : "Request failed.";
+
+  if (status === 429) {
+    current.state = "pending";
+    saveOperation(current);
+    stale = true;
+    render(snapshot);
+    addTimeline("Write deferred", "Rate limit returned; operation was not automatically retried.");
+    return {
+      outcome: "rate_limited",
+      message: `${reason} Retry the same approved intent after the wait.`,
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    (status === 409 && reason.startsWith("Sandbox changed"))
+  ) {
+    saveOperation(undefined);
+    stale = true;
+    try {
+      await refresh();
+    } catch {
+      stale = true;
+    }
+    addTimeline("Write rejected", "Session, approval, or sandbox authority is no longer valid.");
+    return {
+      outcome: status === 409 ? "sandbox_changed" : "session_unavailable",
+      message:
+        status === 409
+          ? "The sandbox changed, so the old approval cannot be used. Review the current reservation record."
+          : "This approval belongs to an expired or replaced sandbox. Start a new sandbox to continue.",
+    };
+  }
+
+  const terminal =
+    outcome === "occupied" ||
+    outcome === "quota exhausted" ||
+    outcome === "expired" ||
+    status === 410 ||
+    (status >= 400 && status < 500);
+  if (terminal) {
+    saveOperation(undefined);
+    try {
+      await refresh();
+    } catch {
+      stale = true;
+    }
+    const decision =
+      outcome ?? (status === 410 ? "expired" : "rejected");
+    const remaining =
+      outcome === "quota exhausted"
+        ? 0
+        : Math.max(0, quota - snapshot.units);
+    const message =
+      decision === "occupied"
+        ? "That time was just taken in this sandbox. Choose another available time and request approval again."
+        : decision === "quota exhausted"
+          ? `This sandbox has no booking units left (${remaining} remaining). You can still ask read-only questions.`
+          : decision === "expired"
+            ? "That approval expired before a reservation was committed. Choose a time and request approval again."
+            : `The reservation was rejected: ${reason}`;
+    addTimeline("Reservation rejected", decision);
+    return {
+      outcome: decision,
+      message: stale
+        ? `${message} The dashboard may be stale; check status to refresh.`
+        : message,
+    };
+  }
+
+  current.state = "unknown";
+  saveOperation(current);
+  stale = true;
+  render(snapshot);
+  addTimeline(
+    "Reply interrupted",
+    "No receipt arrived. Server outcome is not yet confirmed in this view.",
+  );
+  return {
+    outcome: "unknown",
+    message: "Reservation outcome unknown. Check status or retry the same intent.",
+  };
+}
+
 async function commit(): Promise<ReserveResult> {
   if (!operation) return { outcome: "not_started" };
   const current = operation;
@@ -468,70 +595,7 @@ async function commit(): Promise<ReserveResult> {
       drop: (el("drop") as HTMLInputElement).checked,
     });
   } catch (error) {
-    const status = error instanceof Rejected ? error.status : 0;
-    if (
-      status === 409 &&
-      error instanceof Rejected &&
-      error.message.startsWith("Sandbox changed")
-    ) {
-      saveOperation(undefined);
-      try {
-        await refresh();
-      } catch {
-        stale = true;
-      }
-      return { outcome: "sandbox_changed" };
-    }
-    if (status === 401 || status === 403) {
-      saveOperation(undefined);
-      stale = true;
-      note(
-        "This approval belongs to an expired or replaced sandbox. Start a new sandbox to continue.",
-      );
-      addTimeline(
-        "Write rejected",
-        "Session or approval authority is no longer valid.",
-      );
-      return { outcome: "rejected" };
-    }
-    if (status === 429) {
-      current.state = "pending";
-      saveOperation(current);
-      stale = true;
-      render(snapshot);
-      note(
-        `${error instanceof Error ? error.message : "Rate limited."} Retry the same approved intent after the wait.`,
-      );
-      addTimeline(
-        "Write deferred",
-        "Rate limit returned; operation was not automatically retried.",
-      );
-      return { outcome: "rate_limited" };
-    }
-    if (status >= 400 && status < 500) {
-      current.state = "rejected";
-      saveOperation(current);
-      stale = true;
-      render(snapshot);
-      note(
-        `Reservation rejected: ${error instanceof Error ? error.message : "Request invalid."}`,
-      );
-      addTimeline(
-        "Write rejected",
-        error instanceof Error ? error.message : "Client error",
-      );
-      return { outcome: "rejected" };
-    }
-    current.state = "unknown";
-    saveOperation(current);
-    stale = true;
-    render(snapshot);
-    note("Reply interrupted. Check status or retry the same intent.");
-    addTimeline(
-      "Reply interrupted",
-      "No receipt arrived. Server outcome is not yet confirmed in this view.",
-    );
-    return { outcome: "unknown" };
+    return handleReservationFailure(error, current);
   }
 
   current.state =
@@ -632,6 +696,7 @@ function renderAccounts() {
       task(async () => {
         const current = wallet();
         const attempt = ++connectionAttempt;
+        clearConversation();
         note(`Waiting for ${account === "openrouter" ? "OpenRouter" : "TensorPass"} authorization…`);
         try {
           await current.signIn(account as WebAccountId);
@@ -640,7 +705,9 @@ function renderAccounts() {
           if (attempt !== connectionAttempt) return;
           updateConnection();
           if (state.status === "connected") {
-            note(`Connected. Answers are coming from ${state.providerName}${state.model ? ` · ${state.model}` : ""}.`);
+            note(
+              `Connected to ${state.providerName}. You can now ask the assistant a question.`,
+            );
           } else if (state.status === "noWallet" && state.signInFailure) {
             const result = {
               declined: "was declined",
@@ -674,7 +741,7 @@ function updateConnection() {
   const state = client.state;
   const connection = el("connectionStatus");
   if (state.status === "connected") {
-    connection.textContent = `Answering with ${state.providerName}${state.model ? ` · ${state.model}` : ""}.`;
+    connection.textContent = `Connected to ${state.providerName}${state.model ? ` · ${state.model}` : ""}.`;
     button("connect").textContent = state.account
       ? "Sign out of web account"
       : "Disconnect AI Wallet";
@@ -777,6 +844,7 @@ async function startAssistant(
   const activeReceipt =
     receipt ?? snapshot.bookings.find((booking) => booking.active)?.receipt;
   let businessOutcome: string | undefined;
+  let businessMessage: string | undefined;
   let mutationMessage: string | undefined;
   let approvalDeclined = false;
   const reservationBlock = (selection: Selection) => {
@@ -863,15 +931,16 @@ async function startAssistant(
             ? snapshot.bookings.find(
                 (item) => item.receipt === requestedReceipt,
               )
-            : undefined;
+            : snapshot.bookings.find((item) => item.active);
           return booking
             ? {
+                found: true,
                 receipt: booking.receipt,
                 slot: booking.slot,
                 guests: booking.guests,
                 active: booking.active,
               }
-            : snapshot;
+            : { found: false, receipt: requestedReceipt };
         },
         approve: async (action: ApprovalAction) => {
           if (!expectedGeneration || snapshot.generation !== expectedGeneration) {
@@ -948,6 +1017,7 @@ async function startAssistant(
           );
           const result = await commit();
           businessOutcome = result.outcome;
+          businessMessage = result.message;
           return result;
         },
         cancel: async (cancelReceipt) => {
@@ -973,17 +1043,19 @@ async function startAssistant(
     }
     if (mutationMessage)
       note(mutationMessage);
+    else if (businessMessage)
+      note(businessMessage);
     else if (businessOutcome === "sandbox_changed")
       note(
         "Sandbox changed. The reservation was not submitted. Review the current sandbox before trying again.",
       );
-    else if (stale && businessOutcome)
-      note(
-        `${businessOutcome === "replayed" ? "Same receipt returned. No additional usage." : businessOutcome === "created" ? "Reservation confirmed by the server. One usage unit recorded." : businessOutcome === "cancelled" ? "Cancellation confirmed by the server. Its usage unit remains recorded." : `Server decision: ${businessOutcome}.`} Status refresh failed; use Check status to refresh.`,
-      );
     else if (businessOutcome === "unknown")
       note(
         "Reservation outcome unknown. Check status before deciding to retry.",
+      );
+    else if (stale && businessOutcome)
+      note(
+        `${businessOutcome === "replayed" ? "Same receipt returned. No additional usage." : businessOutcome === "created" ? "Reservation confirmed by the server. One usage unit recorded." : businessOutcome === "cancelled" ? "Cancellation confirmed by the server. Its usage unit remains recorded." : `Server decision: ${businessOutcome}.`} Status refresh failed; use Check status to refresh.`,
       );
     else if (businessOutcome === "replayed")
       note("Same receipt returned. No additional usage.");
@@ -1060,6 +1132,7 @@ button("backToReserve").onclick = () => setView("reserve");
 
 select("mode").onchange = () => {
   const live = select("mode").value === "live";
+  clearConversation();
   try {
     localStorage.setItem(modeKey, live ? "live" : "script");
   } catch {
@@ -1086,7 +1159,11 @@ button("connect").onclick = () => {
     if (state.status === "connected") {
       if (state.account) await current.signOut();
       else await current.disconnect();
-    } else await current.connect();
+    } else {
+      clearConversation();
+      await current.connect();
+    }
+    clearConversation();
     updateConnection();
   });
 };
@@ -1127,11 +1204,18 @@ for (const quick of document.querySelectorAll<HTMLButtonElement>(
 button("retry").onclick = () =>
   task(async () => {
     if (!operation) return;
-    const result = await post<ReserveResult>("reserve", {
-      intent: operation.intent,
-      expectedGeneration: operation.generation,
-      drop: false,
-    });
+    let result: ReserveResult;
+    try {
+      result = await post<ReserveResult>("reserve", {
+        intent: operation.intent,
+        expectedGeneration: operation.generation,
+        drop: false,
+      });
+    } catch (error) {
+      const failed = await handleReservationFailure(error, operation);
+      note(failed.message ?? "The same intent could not be retried.");
+      return;
+    }
     operation.state =
       result.outcome === "created" || result.outcome === "replayed"
         ? "confirmed"

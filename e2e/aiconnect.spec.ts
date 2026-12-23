@@ -64,15 +64,17 @@ test("OpenRouter connects only after exchange and restores after reload", async 
   authorize();
 
   await expect(page.locator("#connectionStatus")).toContainText(
-    "Answering with OpenRouter",
+    "Connected to OpenRouter",
   );
-  await expect(page.locator("#note")).toContainText("Connected. Answers are coming from OpenRouter");
+  await expect(page.locator("#note")).toContainText(
+    "Connected to OpenRouter. You can now ask the assistant a question.",
+  );
   await expect.poll(() => popup.isClosed()).toBe(true);
 
   await page.reload();
   await expect(page.getByLabel("Assistant mode")).toHaveValue("live");
   await expect(page.locator("#connectionStatus")).toContainText(
-    "Answering with OpenRouter",
+    "Connected to OpenRouter",
   );
 
   await page.getByRole("button", { name: "Sign out of web account" }).click();
@@ -97,7 +99,7 @@ test("callback return with failed credential exchange never reports connected", 
     "openrouter sign-in failed during provider authorization",
   );
   await expect(page.locator("#connectionStatus")).not.toContainText(
-    "Answering with OpenRouter",
+    "Connected to OpenRouter",
   );
   await expect.poll(() => popup.isClosed()).toBe(true);
 });
@@ -132,6 +134,24 @@ test("guided mode remains available without a provider connection", async ({
     "no account or extension needed",
   );
   await expect(page.getByRole("button", { name: "What times are open?" })).toBeVisible();
+});
+
+test("switching assistant modes clears provider-specific conversation history", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#prompt").fill("What dinner times are available?");
+  await page.locator("#book").click();
+  await expect(page.locator("#conversation")).toContainText("I can offer");
+  await expect(page.locator("#conversation .user-line")).toHaveCount(1);
+
+  await page.getByLabel("Assistant mode").selectOption("live");
+  await expect(page.locator("#conversation .user-line")).toHaveCount(0);
+  await expect(page.locator("#conversation")).not.toContainText("I can offer");
+
+  await page.getByLabel("Assistant mode").selectOption("script");
+  await expect(page.locator("#conversation .user-line")).toHaveCount(0);
+  await expect(page.locator("#conversation")).not.toContainText("I can offer");
 });
 
 test("AI Connect callback relays an OAuth result", async ({ page }) => {

@@ -70,7 +70,7 @@ try {
   await page
     .locator("#conversation .assistant-line")
     .last()
-    .getByText(/These dinner times are open/)
+    .getByText(/I can offer/)
     .waitFor();
   await delay(8000);
 

@@ -35,7 +35,7 @@ The guided mode uses a deterministic `ProviderSession` through the SDK's actual 
 
 ![Reliability lab after interrupted commit and replay](docs/media/reliability.png)
 
-[Watch the 59-second browser walkthrough](docs/media/recovery-walkthrough.webm). It was recorded in a real local browser using the guided provider and synthetic data.
+[Watch the 60-second browser walkthrough](docs/media/recovery-walkthrough.webm). It was recorded in a real local browser using the guided provider and synthetic data.
 
 ## TensorPass AI Connect
 
@@ -92,7 +92,7 @@ sequenceDiagram
 - Approval, session and sandbox generation checks authorize writes. The server compares the expected generation with the session from the current cookie on approval, reservation, cancellation, and reset. An operation ID by itself is not authorization. Reset revokes the prior session.
 - A missing HTTP response is an unknown outcome until status reconciliation or same-intent replay provides an authoritative result. The UI does not automatically retry a write.
 - Cancellation releases the table while retaining the original usage record.
-- Local fault injection closes the response after commit. It is only enabled by the lab entry point and restricted by runtime configuration.
+- Local fault injection closes the response after commit. It is disabled by default and requires `FAULTS=1`; configuration accepts it only on loopback or in the isolated local Docker demo.
 
 The demo uses one Node.js process and SQLite. It is not a multi-instance deployment design. It has no production identity provider, real restaurant inventory, payments, provider token/cost accounting, or production monitoring. Dashboard event history is bounded/session-scoped. Provider-reported usage is not invented or displayed.
 

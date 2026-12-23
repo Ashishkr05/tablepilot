@@ -93,6 +93,21 @@ export function scripted(
         .find((message) => message.role === "tool");
       if (result) {
         if (result.name === "check_availability" && scenario === "book") {
+          const request = String(messages[userIndex]?.content ?? "");
+          const { slot: requestedTime, guests } = parseGuidedRequest(request);
+          if (
+            (requestedTime && requestedTime !== selection.slot) ||
+            (guests !== undefined && guests !== selection.guests)
+          ) {
+            return {
+              model: "guided-demo",
+              finishReason: "stop",
+              message: {
+                role: "assistant",
+                content: `The form is set to ${selection.slot} for ${selection.guests} guests. Update the reservation controls to match your request, then ask me again.`,
+              },
+            };
+          }
           const parsed: unknown = JSON.parse(textOf(result.content));
           const available = Array.isArray(parsed)
             ? parsed.filter(
@@ -216,6 +231,68 @@ export function scripted(
       };
     },
   };
+}
+
+export function parseGuidedRequest(message: string): Partial<Selection> {
+  const meridiem = message.match(
+    /\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)(?![a-z])/i,
+  );
+  const clock = meridiem
+    ? undefined
+    : message.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  let slot: string | undefined;
+  if (meridiem) {
+    let hour = Number(meridiem[1]);
+    const isPm = meridiem[3]!.toLowerCase().startsWith("p");
+    if (isPm && hour < 12) hour += 12;
+    if (!isPm && hour === 12) hour = 0;
+    slot = `${String(hour).padStart(2, "0")}:${meridiem[2] ?? "00"}`;
+  } else if (clock) {
+    slot = `${clock[1]!.padStart(2, "0")}:${clock[2]}`;
+  }
+
+  const party = message.match(/\bfor\s+(one|two|three|four|[1-4])\b/i)?.[1];
+  const partySizes: Record<string, number> = {
+    one: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+  };
+  return {
+    ...(slot ? { slot } : {}),
+    ...(party ? { guests: partySizes[party.toLowerCase()] ?? Number(party) } : {}),
+  };
+}
+
+export function trimConversationHistory(
+  messages: ChatMessage[],
+  maxMessages = 38,
+): ChatMessage[] {
+  const system = messages.find((message) => message.role === "system");
+  const entries = messages.filter((message) => message.role !== "system");
+  if (entries.length <= maxMessages)
+    return system ? [system, ...entries] : entries;
+
+  const turns: ChatMessage[][] = [];
+  let turn: ChatMessage[] = [];
+  for (const message of entries) {
+    if (message.role === "user" && turn.length) {
+      turns.push(turn);
+      turn = [];
+    }
+    turn.push(message);
+  }
+  if (turn.length) turns.push(turn);
+
+  const kept: ChatMessage[][] = [];
+  let count = 0;
+  for (const current of turns.reverse()) {
+    if (kept.length && count + current.length > maxMessages) break;
+    kept.push(current);
+    count += current.length;
+  }
+  const recent = kept.reverse().flat();
+  return system ? [system, ...recent] : recent;
 }
 
 export const assistantInstructions =

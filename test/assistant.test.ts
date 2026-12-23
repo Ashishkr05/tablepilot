@@ -5,10 +5,72 @@ import type {
   ProviderSession,
   ToolCall,
 } from "@tensorpass/aiconnect";
-import { run } from "../src/assistant.ts";
+import {
+  parseGuidedRequest,
+  run,
+  trimConversationHistory,
+} from "../src/assistant.ts";
 import { slots } from "../src/domain.ts";
 
 const table = { slot: "19:00", guests: 2 };
+
+test("conversation history trimming keeps tool-call turns intact", () => {
+  const messages: ChatMessage[] = [{ role: "system", content: "instructions" }];
+  for (let index = 0; index < 20; index += 1) {
+    messages.push(
+      { role: "user", content: `question ${index}` },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          { id: `call-${index}`, name: "check_availability", arguments: {} },
+        ],
+      },
+      {
+        role: "tool",
+        toolCallId: `call-${index}`,
+        name: "check_availability",
+        content: "[]",
+      },
+      { role: "assistant", content: "No times." },
+    );
+  }
+
+  const trimmed = trimConversationHistory(messages);
+  assert.equal(trimmed[0]?.role, "system");
+  assert.equal(trimmed[1]?.role, "user");
+  assert.equal(trimmed[1]?.content, "question 11");
+  assert.equal(trimmed.length, 37);
+  for (let index = 1; index < trimmed.length; index += 4) {
+    const assistant = trimmed[index + 1];
+    const tool = trimmed[index + 2];
+    assert.equal(assistant?.role, "assistant");
+    assert.equal(tool?.role, "tool");
+    if (assistant?.role === "assistant" && tool?.role === "tool")
+      assert.equal(tool.toolCallId, assistant.toolCalls?.[0]?.id);
+  }
+});
+
+test("guided request parsing distinguishes 12-hour time from party size", () => {
+  assert.deepEqual(parseGuidedRequest("Book for four at 20:00"), {
+    slot: "20:00",
+    guests: 4,
+  });
+  assert.deepEqual(parseGuidedRequest("Book for 2 at 19:00"), {
+    slot: "19:00",
+    guests: 2,
+  });
+  assert.deepEqual(parseGuidedRequest("Book a table at 8 pm for 2"), {
+    slot: "20:00",
+    guests: 2,
+  });
+  assert.deepEqual(parseGuidedRequest("Reserve a table for 19:00"), {
+    slot: "19:00",
+  });
+  assert.deepEqual(parseGuidedRequest("at 7 PM"), { slot: "19:00" });
+  assert.deepEqual(parseGuidedRequest("at 7:30 pm"), { slot: "19:30" });
+  assert.deepEqual(parseGuidedRequest("at 8pm"), { slot: "20:00" });
+});
 
 function toolCall(name: string, args: Record<string, unknown>): ToolCall {
   return { id: crypto.randomUUID(), name, arguments: args };

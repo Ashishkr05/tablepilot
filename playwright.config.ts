@@ -9,6 +9,11 @@ export default defineConfig({
   webServer: {
     command: "node src/server.ts",
     port: 4610,
-    env: { PORT: "4610", DB_PATH: ":memory:", FAULTS: "1" },
+    env: {
+      PORT: "4610",
+      DB_PATH: ":memory:",
+      FAULTS: "1",
+      RATE_LIMIT: "1000",
+    },
   },
 });
