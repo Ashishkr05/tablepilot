@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { ledger, Problem } from "./ledger.ts";
+import { loadConfig } from "./config.ts";
+import { readJsonBody, RequestProblem } from "./request.ts";
 
-const store = ledger(process.env.DB_PATH ?? "tablepilot.sqlite");
-const port = Number(process.env.PORT ?? 4607);
-const faults = process.env.FAULTS === "1";
-const limit = Number(process.env.RATE_LIMIT ?? 30);
+const config = loadConfig();
+const store = ledger(config.databasePath);
 const buckets = new Map<string, { until: number; used: number }>();
 const assets = new Map([
   ["/", ["text/html", "index.html"]],
@@ -17,7 +17,9 @@ function consume(key: string) {
   for (const [id, b] of buckets) if (b.until <= now) buckets.delete(id);
   const bucket = buckets.get(key) ?? { until: now + 60000, used: 0 };
   buckets.set(key, bucket);
-  return ++bucket.used > limit ? Math.ceil((bucket.until - now) / 1000) : 0;
+  return ++bucket.used > config.rateLimit
+    ? Math.ceil((bucket.until - now) / 1000)
+    : 0;
 }
 const server = createServer(async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -35,30 +37,25 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": asset[0] + "; charset=utf-8" });
       return res.end(bytes);
     }
-    if (
-      req.method !== "POST" ||
-      req.headers["content-type"] !== "application/json" ||
-      req.headers["x-tablepilot"] !== "1"
-    )
+    if (req.method !== "POST" || req.headers["x-tablepilot"] !== "1")
       return send(400, { error: "Expected a JSON request" });
     if (
       req.headers.origin &&
       req.headers.origin !== "http://" + req.headers.host
     )
       return send(403, { error: "Origin rejected" });
-    let body = "";
-    for await (const chunk of req) {
-      body += chunk;
-      if (body.length > 2048) return send(413, { error: "Request too large" });
-    }
-    const data = JSON.parse(body);
-    if (!data || typeof data !== "object" || Array.isArray(data))
-      throw new Problem(400, "Invalid body");
+    const data = (await readJsonBody(req)) as Record<string, unknown>;
+    if (
+      url === "/session" &&
+      (Object.keys(data).some((key) => key !== "reset") ||
+        (data.reset !== undefined && typeof data.reset !== "boolean"))
+    )
+      throw new Problem(400, "Invalid session request");
     let id =
       req.headers.cookie?.match(/(?:^|; *)tp=([a-f0-9-]{36})(?:;|$)/)?.[1] ??
       "";
-    const start =
-      url === "/session" && (!store.alive(id) || data.reset === true);
+    const reset = url === "/session" && data.reset === true;
+    const start = url === "/session" && (!store.alive(id) || reset);
     if (!start && !store.alive(id))
       throw new Problem(401, "Session expired. Reload to begin again.");
     const wait = consume(start ? "new:" + req.socket.remoteAddress : id);
@@ -69,6 +66,7 @@ const server = createServer(async (req, res) => {
       });
     }
     if (start) {
+      if (reset) store.revoke(id);
       id = store.open();
       res.setHeader(
         "Set-Cookie",
@@ -80,23 +78,37 @@ const server = createServer(async (req, res) => {
       case "/status":
         return send(200, {
           ...store.snapshot(id),
-          faults,
-          siteKey: process.env.PUBLIC_SITE_KEY,
+          faults: config.faults,
+          sessionCreated: url === "/session" ? start : undefined,
+          siteKey: config.publicSiteKey,
         });
       case "/approve":
-        return send(201, store.approve(id, data));
+        if (
+          Object.keys(data).some((key) => !["slot", "guests"].includes(key)) ||
+          typeof data.slot !== "string" ||
+          typeof data.guests !== "number"
+        )
+          throw new Problem(400, "Invalid seating or party size");
+        return send(
+          201,
+          store.approve(id, { slot: data.slot, guests: data.guests }),
+        );
       case "/cancel":
-        if (typeof data.receipt !== "string")
+        if (
+          Object.keys(data).some((key) => key !== "receipt") ||
+          typeof data.receipt !== "string"
+        )
           throw new Problem(400, "Missing receipt");
         return send(200, store.cancel(id, data.receipt));
       case "/reserve": {
         if (
           typeof data.intent !== "string" ||
+          (data.drop !== undefined && typeof data.drop !== "boolean") ||
           Object.keys(data).some((k) => !["intent", "drop"].includes(k))
         )
           throw new Problem(400, "Pass the approved intent only");
         const result = store.reserve(id, data.intent);
-        if (faults && data.drop === true && result.status === 201) {
+        if (config.faults && data.drop === true && result.status === 201) {
           // Partial response prevents a transparent browser retry on a reused connection.
           res.writeHead(201, {
             "Content-Type": "application/json",
@@ -113,13 +125,21 @@ const server = createServer(async (req, res) => {
   } catch (error) {
     if (error instanceof Problem)
       return send(error.status, { error: error.message });
-    if (error instanceof SyntaxError)
-      return send(400, { error: "Invalid JSON" });
+    if (error instanceof RequestProblem)
+      return send(error.status, { error: error.message });
     send(500, { error: "Unable to complete request" });
   }
 });
-server.listen(port, process.env.BIND ?? "127.0.0.1", () => {
+server.listen(config.port, config.bind, () => {
   const addr = server.address();
   if (addr && typeof addr !== "string")
     console.log("http://127.0.0.1:" + addr.port);
 });
+let closing = false;
+function shutdown() {
+  if (closing) return;
+  closing = true;
+  server.close(() => store.close());
+}
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

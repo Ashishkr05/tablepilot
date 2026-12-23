@@ -17,6 +17,8 @@ export interface Snapshot {
   events: { outcome: string; at: number; trace: string; ms: number }[];
   available: string[];
   faults: boolean;
+  generation?: string;
+  sessionCreated?: boolean;
   siteKey?: string;
 }
 export function valid(value: Selection) {

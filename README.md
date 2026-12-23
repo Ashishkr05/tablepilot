@@ -6,7 +6,7 @@ A reservation can succeed even when the visitor sees a network error. This local
 
 ## Run
 
-Use Node.js 24.24.0 and npm. In the extracted project directory run
+Use Node.js 24 (24.11.1 or newer) or Node.js 26 or newer, plus npm. `.nvmrc` selects the tested Node.js 24.24.0 release. The CI matrix checks Node.js 24 and 26. In the extracted project directory run
 
 ```sh
 npm ci
@@ -14,7 +14,7 @@ npm run build
 npm run lab
 ```
 
-Open http://127.0.0.1:4607. The lab enables response interruption. Use `npm start` to run without the switch. Alternatively run `docker compose up --build` for a loopback-only lab with a persistent volume. The Docker configuration is provided for convenience and has not been run in the development environment.
+Open http://127.0.0.1:4607. The lab enables response interruption on loopback only. Use `npm start` to run without the switch. Alternatively run `docker compose up --build` for a loopback-published lab with a persistent volume. The container binds internally to `0.0.0.0`; Compose publishes only to `127.0.0.1`.
 
 ## A 60-second review
 
@@ -34,8 +34,8 @@ For optional live use, install a compatible AI Wallet, connect a supported test 
 ## Design
 
 - **src/assistant.ts** provides read-only availability and approval-gated booking. Each turn can request at most one booking approval. Time and party size are validated. Model tool IDs are independent from business operations.
-- **src/browser.ts** stores the approved intent in sessionStorage before issuing the write. A refresh in that tab preserves the retry key. The retry button only reuses the last intent. It does not ask a model to recreate it. A timeout or Stop cannot undo a write already sent.
-- **src/server.ts** issues one-hour HttpOnly SameSite sessions, checks request origin when present, requires a custom JSON header and limits request size. The local limiter permits 30 API requests per session per minute by default. New sessions have a separate per-address bucket. HTTP 429 includes Retry-After.
+- **src/browser.ts** stores the server-issued intent and session generation in sessionStorage before issuing the write. A refresh in that tab preserves the retry key. An unresolved operation blocks a new booking until the same intent is retried or status reconciliation finds its receipt. A retry never asks a model to recreate the operation. A timeout or Stop cannot undo a write already sent. A failed dashboard refresh is reported separately from a confirmed write and leaves the dashboard marked stale.
+- **src/server.ts** issues one-hour HttpOnly SameSite sessions, checks request origin when present, requires a custom JSON header and limits request bodies to 2,048 bytes. Runtime configuration validates ports, paths and rate limits. The local limiter permits 30 API requests per session per minute by default. New sessions have a separate per-address bucket. HTTP 429 includes Retry-After.
 - **src/ledger.ts** binds the immutable selection to the session and a random two-minute approval. An immediate SQLite transaction checks for an existing receipt before expiry, quota and inventory. The unique active-slot index protects inventory. Booking, usage and success event commit together. Cancellations keep the usage record. Events show server decision time before commit in milliseconds and abbreviated trace IDs.
 
 Each session owns a separate fictional restaurant with six slots and three lifetime booking units. Concurrent requests compete **inside the same sandbox**. Usage counts successful bookings, not tokens, model cost or provider charges. The attempt count covers recognized reservation decisions, excluding invalid requests, preflight reads, cancellations and rolled-back transactions.
@@ -53,8 +53,8 @@ The browser suite expects an existing build and starts an isolated server on por
 
 ## Boundaries
 
-Keep this lab local. The server validates a session-bound approval record but trusts its own first-party client to obtain human consent. A client controlling its session can call /approve directly. Production writes would need authenticated principals, independently verifiable approval and an authorization policy. Session creation resets inventory and quota by design. Rate limits are in memory. Expired sessions are cleaned up on new session creation. Never expose the fault switch to public traffic.
+Keep this lab local. Fault injection is disabled by default; `npm run lab` enables it only on loopback, and the supplied Compose setup publishes its isolated container only on loopback. Do not expose the container port publicly. The server validates a session-bound approval record but trusts its own first-party client to obtain human consent. A client controlling its session can call /approve directly. Production writes would need authenticated principals, independently verifiable approval and an authorization policy. Session creation resets inventory and quota by design. Rate limits are in memory. Expired sessions are cleaned up on new session creation.
 
-An independent retry with a fresh intent is a new operation. A real external booking provider would need downstream idempotency or reconciliation because the local transaction cannot cover a remote side effect. No changes are made to TensorPass or AI Wallet.
+The guarantee is limited to a stable server-issued intent in one live session and the local SQLite database: a committed intent returns its original receipt without consuming another unit. A fresh intent is a new operation, even with identical booking details. An expired or replaced session cannot replay another session's intent. A real external booking provider would need downstream idempotency or reconciliation because the local transaction cannot cover a remote side effect. No changes are made to TensorPass or AI Wallet.
 
 OpenAI Codex assisted with the implementation, tests and documentation.

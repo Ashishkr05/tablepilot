@@ -12,11 +12,18 @@ export class Problem extends Error {
 
 export function ledger(path = ":memory:", now = Date.now) {
   const db = new DatabaseSync(path);
+  const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
+  if (version > 1) {
+    db.close();
+    throw new Error(
+      `Database schema version ${version} is newer than this app`,
+    );
+  }
   db.exec(`
  PRAGMA busy_timeout=3000;
  PRAGMA foreign_keys=ON;
  PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, expires INTEGER NOT NULL, generation TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS approvals(
  session TEXT REFERENCES sessions ON DELETE CASCADE, intent TEXT, slot TEXT NOT NULL,
  guests INTEGER NOT NULL CHECK(guests BETWEEN 1 AND 4), expires INTEGER NOT NULL,
@@ -30,6 +37,21 @@ export function ledger(path = ":memory:", now = Date.now) {
  trace TEXT PRIMARY KEY, outcome TEXT,at INTEGER,ms REAL);
  CREATE INDEX IF NOT EXISTS recent ON events(session,at);
  `);
+  const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as {
+    name: string;
+  }[];
+  if (!sessionColumns.some((column) => column.name === "generation")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN generation TEXT");
+  }
+  const legacySessions = db
+    .prepare("SELECT id FROM sessions WHERE generation IS NULL")
+    .all() as { id: string }[];
+  const assignGeneration = db.prepare(
+    "UPDATE sessions SET generation=? WHERE id=?",
+  );
+  for (const session of legacySessions)
+    assignGeneration.run(randomUUID(), session.id);
+  db.exec("PRAGMA user_version=1");
   function transaction<T>(work: () => T) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -48,10 +70,18 @@ export function ledger(path = ":memory:", now = Date.now) {
   function open() {
     db.prepare("DELETE FROM sessions WHERE expires<=?").run(now());
     const id = randomUUID();
-    db.prepare("INSERT INTO sessions VALUES (?,?)").run(id, now() + 3600000);
+    const generation = randomUUID();
+    db.prepare(
+      "INSERT INTO sessions(id,expires,generation) VALUES (?,?,?)",
+    ).run(id, now() + 3600000, generation);
     return id;
   }
+  function revoke(session: string) {
+    db.prepare("DELETE FROM sessions WHERE id=?").run(session);
+  }
   function approve(session: string, details: Selection) {
+    if (!alive(session))
+      throw new Problem(401, "Session expired. Start a new sandbox.");
     if (!valid(details))
       throw new Problem(400, "Invalid seating or party size");
     const intent = randomUUID();
@@ -87,7 +117,10 @@ export function ledger(path = ":memory:", now = Date.now) {
         );
         return { outcome, status, receipt, trace };
       };
-      // Reconcile a committed intent before testing expiry, quota or current inventory.
+      if (!alive(session))
+        throw new Problem(401, "Session expired. Start a new sandbox.");
+      // A committed intent is replayable while its owning session is authorized,
+      // even after the short-lived approval itself has expired.
       const existing = db
         .prepare(
           "SELECT receipt,active FROM reservations WHERE session=? AND intent=?",
@@ -124,6 +157,9 @@ export function ledger(path = ":memory:", now = Date.now) {
     return { outcome: "cancelled" };
   }
   function snapshot(session: string) {
+    const identity = db
+      .prepare("SELECT generation FROM sessions WHERE id=?")
+      .get(session) as { generation: string } | undefined;
     const bookings = db
       .prepare(
         "SELECT receipt,intent,r.slot,guests,active FROM reservations r JOIN approvals USING(session,intent) WHERE session=? ORDER BY r.rowid DESC",
@@ -143,6 +179,7 @@ export function ledger(path = ":memory:", now = Date.now) {
       bookings,
       events,
       ...stats,
+      generation: identity?.generation,
       units: usage(session),
       available: slots.filter(
         (slot) => !bookings.some((b) => b.active && b.slot === slot),
@@ -151,6 +188,7 @@ export function ledger(path = ":memory:", now = Date.now) {
   }
   return {
     open,
+    revoke,
     alive,
     approve,
     reserve,

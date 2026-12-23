@@ -6,14 +6,56 @@ const button = (id: string) => el(id) as HTMLButtonElement;
 const select = (id: string) => el(id) as HTMLSelectElement;
 const dialog = document.querySelector("dialog")!;
 const prompt = el("prompt") as HTMLTextAreaElement;
-const note = (message: string) => (el("note").textContent = message);
+const note = (message: string) => {
+  el("note").textContent = message;
+  if (
+    message.startsWith("Scripted provider") &&
+    (operation?.state === "unknown" || operation?.state === "pending")
+  )
+    el("note").textContent =
+      "Previous reservation outcome is unresolved. Retry the same intent or check status before starting another booking.";
+};
 let slot = "19:00",
-  snapshot: Snapshot,
   busy = false;
 let client: AiConnect | undefined, controller: AbortController | undefined;
-const key = "tp-intent-v2";
-let intent = sessionStorage.getItem(key);
-class Rejected extends Error {}
+const operationKey = "tp-operation-v3";
+type Operation = {
+  intent: string;
+  generation?: string;
+  state: "pending" | "unknown" | "confirmed" | "rejected" | "cancelled";
+  receipt?: string;
+};
+function loadOperation(): Operation | undefined {
+  const saved = sessionStorage.getItem(operationKey);
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved) as Operation;
+      if (typeof parsed.intent === "string" && parsed.intent.length > 0)
+        return parsed;
+    } catch {
+      sessionStorage.removeItem(operationKey);
+    }
+  }
+  const legacy = sessionStorage.getItem("tp-intent-v2");
+  return legacy ? { intent: legacy, state: "unknown" } : undefined;
+}
+let operation = loadOperation();
+let snapshot: Snapshot;
+let stale = false;
+class Rejected extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+function saveOperation(next: Operation | undefined) {
+  operation = next;
+  if (next) sessionStorage.setItem(operationKey, JSON.stringify(next));
+  else sessionStorage.removeItem(operationKey);
+  sessionStorage.removeItem("tp-intent-v2");
+  controls();
+}
 async function post<T>(path: string, data: object = {}): Promise<T> {
   const response = await fetch("/" + path, {
     method: "POST",
@@ -22,7 +64,11 @@ async function post<T>(path: string, data: object = {}): Promise<T> {
     signal: AbortSignal.timeout(8000),
   });
   const result = await response.json();
-  if (!response.ok) throw new Rejected(result.error ?? result.outcome);
+  if (!response.ok)
+    throw new Rejected(
+      result.error ?? result.outcome ?? "Request rejected",
+      response.status,
+    );
   return result;
 }
 function controls() {
@@ -37,9 +83,13 @@ function controls() {
     "connect",
   ])
     button(id).disabled = busy;
-  button("retry").disabled = busy || !intent;
+  button("retry").disabled = busy || !operation;
   button("book").disabled =
-    busy || !snapshot?.available.includes(slot) || snapshot.units >= quota;
+    busy ||
+    operation?.state === "pending" ||
+    operation?.state === "unknown" ||
+    !snapshot?.available.includes(slot) ||
+    snapshot.units >= quota;
   for (const b of document.querySelectorAll<HTMLButtonElement>("#slots button"))
     b.disabled = busy || !snapshot.available.includes(b.innerText);
   for (const b of document.querySelectorAll<HTMLButtonElement>(
@@ -102,14 +152,25 @@ function render(data: Snapshot) {
     }),
   );
   const active = data.bookings.filter((b) => b.active).length;
+  const unresolved =
+    operation?.state === "pending" || operation?.state === "unknown";
+  const confirmedReceipt =
+    operation?.state === "confirmed" && operation.receipt;
   el("state").textContent = active
     ? "Booking confirmed"
-    : data.attempts
-      ? "No active bookings"
-      : "Ready for service";
+    : confirmedReceipt
+      ? "Booking confirmed"
+      : unresolved
+        ? "Outcome unknown"
+        : data.attempts
+          ? "No active bookings"
+          : "Ready for service";
   el("hint").textContent =
     "Open slots · " + data.available.length + " of " + slots.length;
   el("quota").textContent = quota - data.units + " of " + quota + " units left";
+  if (stale)
+    el("hint").textContent +=
+      ". Dashboard may be stale. Check status to refresh.";
   for (const [name, value] of Object.entries({
     active,
     units: data.units,
@@ -137,8 +198,32 @@ function render(data: Snapshot) {
             )
               return;
             await post("cancel", { receipt: b.receipt });
-            await refresh();
-            note("Cancelled. Table released.");
+            snapshot = {
+              ...snapshot,
+              bookings: snapshot.bookings.map((booking) =>
+                booking.receipt === b.receipt
+                  ? { ...booking, active: 0 }
+                  : booking,
+              ),
+              available: snapshot.available.includes(b.slot)
+                ? snapshot.available
+                : [...snapshot.available, b.slot].sort(),
+            };
+            if (operation?.receipt === b.receipt) {
+              operation.state = "cancelled";
+              saveOperation(operation);
+            }
+            render(snapshot);
+            try {
+              await refresh();
+              note("Cancelled. Table released.");
+            } catch {
+              stale = true;
+              render(snapshot);
+              note(
+                "Cancellation confirmed. Status refresh failed. Dashboard data may be stale; use Check status to refresh.",
+              );
+            }
           });
         item.append(cancel);
       } else item.append("Cancelled");
@@ -164,36 +249,121 @@ function render(data: Snapshot) {
   controls();
 }
 async function refresh() {
-  render(await post<Snapshot>("status"));
+  const data = await post<Snapshot>("status");
+  snapshot = data;
+  stale = false;
+  if (
+    operation &&
+    operation.generation &&
+    data.generation !== operation.generation
+  ) {
+    saveOperation(undefined);
+    note("The previous operation belongs to a replaced or expired sandbox.");
+  } else if (operation) {
+    operation.generation ??= data.generation;
+    const booking = data.bookings.find(
+      (item) => item.intent === operation?.intent,
+    );
+    if (booking) {
+      operation.state = booking.active ? "confirmed" : "cancelled";
+      operation.receipt = booking.receipt;
+      saveOperation(operation);
+    } else if (operation.state === "pending") {
+      operation.state = "unknown";
+      saveOperation(operation);
+    }
+  }
+  render(data);
 }
 async function commit(retry = false) {
+  if (!operation) return "No reservation intent is available.";
+  const current = operation;
+  current.state = "pending";
+  saveOperation(current);
+  let result: { outcome: string; receipt?: string };
   try {
-    const result = await post<{ outcome: string }>("reserve", {
-      intent,
+    result = await post<{ outcome: string; receipt?: string }>("reserve", {
+      intent: current.intent,
       drop: !retry && (el("drop") as HTMLInputElement).checked,
     });
-    note(
-      result.outcome === "replayed"
-        ? "Same receipt returned. No additional usage."
-        : result.outcome === "created"
-          ? "Booking confirmed."
-          : "This booking was cancelled.",
-    );
-    await refresh();
-    return result.outcome;
-  } catch (e) {
-    if (e instanceof Rejected) {
-      note(e.message);
-      await refresh();
-      return "Rejected: " + e.message;
+  } catch (error) {
+    if (error instanceof Rejected) {
+      if (error.status === 401 || error.status === 403) {
+        saveOperation(undefined);
+        stale = true;
+        note(
+          "This approval belongs to an expired or replaced sandbox. Start a new sandbox to continue.",
+        );
+        return "Rejected: " + error.message;
+      }
+      if (error.status >= 500) {
+        current.state = "unknown";
+        saveOperation(current);
+        stale = true;
+        render(snapshot);
+        note(
+          "Reservation service failed after the request was sent. Outcome unknown; check status or retry the same intent.",
+        );
+        return "Outcome unknown. Do not retry automatically.";
+      }
+      current.state = error.status === 429 ? "pending" : "rejected";
+      saveOperation(current);
+      stale = true;
+      render(snapshot);
+      note(
+        error.status === 429
+          ? error.message + " The same approved intent is available to retry."
+          : "Reservation rejected: " + error.message,
+      );
+      return "Rejected: " + error.message;
     }
-    el("state").textContent = "Outcome unknown";
-    el("hint").textContent = "Last known data may be stale.";
-    for (const id of ["attempts", "units", "active", "replays"])
-      el(id).textContent = "—";
+    current.state = "unknown";
+    saveOperation(current);
+    stale = true;
+    render(snapshot);
     note("Reply interrupted. Check status or retry the same intent.");
     return "Outcome unknown. Do not retry automatically.";
   }
+  current.state =
+    result.outcome === "cancelled"
+      ? "cancelled"
+      : result.outcome === "created" || result.outcome === "replayed"
+        ? "confirmed"
+        : "rejected";
+  current.receipt = result.receipt ?? current.receipt;
+  saveOperation(current);
+  const message =
+    result.outcome === "replayed"
+      ? "Same receipt returned. No additional usage."
+      : result.outcome === "created"
+        ? "Booking confirmed."
+        : result.outcome === "cancelled"
+          ? "This booking was cancelled."
+          : "Reservation rejected: " + result.outcome + ".";
+  try {
+    await refresh();
+    if (operation?.intent !== current.intent) {
+      note(
+        "Sandbox changed while the reservation was completing. Check the current sandbox status.",
+      );
+      return result.outcome;
+    }
+    if (current.receipt) el("hint").textContent = "Receipt: " + current.receipt;
+    note(message);
+  } catch {
+    stale = true;
+    render(snapshot);
+    if (current.receipt)
+      el("hint").textContent =
+        "Receipt: " +
+        current.receipt +
+        ". Dashboard may be stale. Check status to refresh.";
+    note(
+      message +
+        " Status refresh failed. Dashboard data may be stale; use Check status to refresh.",
+    );
+  }
+  return result.outcome;
 }
 function wallet() {
   if (!client) {
@@ -302,8 +472,11 @@ el("book").onclick = () =>
             if (!approved) throw Error("Approval missing");
             const answer = await post<{ intent: string }>("approve", approved);
             signal.throwIfAborted();
-            intent = answer.intent;
-            sessionStorage.setItem(key, intent);
+            saveOperation({
+              intent: answer.intent,
+              generation: snapshot.generation,
+              state: "pending",
+            });
             attempted = true;
             return commit();
           },
@@ -326,12 +499,26 @@ el("book").onclick = () =>
 el("stop").onclick = () => controller?.abort();
 el("retry").onclick = () =>
   task(async () => {
-    if (intent) await commit(true);
+    if (operation) await commit(true);
   });
 el("check").onclick = () =>
   task(async () => {
-    await refresh();
-    note("Server record refreshed.");
+    try {
+      await refresh();
+      if (operation?.state === "unknown")
+        note(
+          "Status refreshed. This intent is not in the server record; retry the same intent to reconcile it safely.",
+        );
+      else note("Server record refreshed.");
+    } catch (error) {
+      stale = true;
+      render(snapshot);
+      note(
+        error instanceof Rejected
+          ? "Status refresh failed: " + error.message
+          : "Status refresh failed. Dashboard data may be stale; try Check status again.",
+      );
+    }
   });
 el("reset").onclick = () =>
   task(async () => {
@@ -343,10 +530,42 @@ el("reset").onclick = () =>
     )
       return;
     await post("session", { reset: true });
-    sessionStorage.removeItem(key);
+    saveOperation(undefined);
     location.reload();
   });
 void task(async () => {
-  render(await post<Snapshot>("session"));
-  note("Scripted provider · real AI Connect tool loop.");
+  const data = await post<Snapshot>("session");
+  snapshot = data;
+  const clearedOperation = data.sessionCreated === true && !!operation;
+  if (clearedOperation) {
+    saveOperation(undefined);
+  } else if (
+    operation &&
+    operation.generation &&
+    data.generation !== operation.generation
+  ) {
+    saveOperation(undefined);
+    note(
+      "Previous operation cleared because its sandbox was replaced or expired.",
+    );
+  } else if (operation) {
+    operation.generation ??= data.generation;
+    const booking = data.bookings.find(
+      (item) => item.intent === operation?.intent,
+    );
+    if (booking) {
+      operation.state = booking.active ? "confirmed" : "cancelled";
+      operation.receipt = booking.receipt;
+      saveOperation(operation);
+    } else if (operation.state === "pending") {
+      operation.state = "unknown";
+      saveOperation(operation);
+    }
+  }
+  render(data);
+  note(
+    clearedOperation
+      ? "Previous operation cleared because its session is no longer available."
+      : "Scripted provider · real AI Connect tool loop.",
+  );
 });

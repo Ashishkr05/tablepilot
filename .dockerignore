@@ -1,7 +1,15 @@
 node_modules/
 public/app.js
 *.sqlite*
+*.db*
 .env*
 test-results/
 playwright-report/
+coverage/
+tmp/
+temp/
+*.tmp
+*.log
+*Codex*Brief*.md
+*recruitment*brief*.md
 .git

@@ -1,6 +1,9 @@
 node_modules/
 public/app.js
 *.sqlite*
+*.sqlite3*
+*.db
+*.db-*
 .env*
 test-results/
 playwright-report/
@@ -10,4 +13,5 @@ temp/
 *.tmp
 *.log
 TensorPass-Codex-Brief.md
+*Codex*Brief*.md
 *recruitment*brief*.md

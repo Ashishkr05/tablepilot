@@ -6,8 +6,10 @@ test("recover after interrupted commit and replay after refresh", async ({
   await page.click("#book");
   await page.getByText("Approve", { exact: true }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await expect(page.locator("#book")).toBeDisabled();
   await page.click("#check");
   await expect(page.locator("#units")).toHaveText("1");
+  await expect(page.locator("#attempts")).toHaveText("1");
   const receipt = await page.locator("#receipts code").innerText();
   await page.reload();
   await page.click("#retry");
@@ -36,4 +38,124 @@ test("phone layout, decline and normal commit", async ({ page }) => {
   expect(
     await page.evaluate(() => document.body.scrollWidth <= innerWidth),
   ).toBe(true);
+});
+
+test("confirmed reservation stays confirmed when status refresh fails", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  let statusReads = 0,
+    failRefresh = true;
+  await page.route("**/status", (route) =>
+    statusReads++ === 0 || !failRefresh ? route.continue() : route.abort(),
+  );
+  await page.click("#book");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#state")).toHaveText("Booking confirmed");
+  await expect(page.locator("#note")).toContainText("refresh failed");
+  await expect(page.locator("#hint")).toContainText("stale");
+  await expect(page.locator("#hint")).toContainText(/Receipt: [a-f0-9-]{36}/);
+  await expect(page.locator("#retry")).toBeEnabled();
+  failRefresh = false;
+  await page.click("#check");
+  await expect(page.locator("#active")).toHaveText("1");
+  await expect(page.locator("#attempts")).toHaveText("1");
+  await expect(page.locator("#note")).toHaveText("Server record refreshed.");
+});
+
+test("confirmed cancellation stays confirmed when status refresh returns 429", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  await page.click("#book");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#active")).toHaveText("1");
+  await page.route("**/status", (route) =>
+    route.fulfill({
+      status: 429,
+      headers: { "content-type": "application/json", "retry-after": "30" },
+      body: JSON.stringify({ error: "Rate limit reached. Retry in 30s." }),
+    }),
+  );
+  await page.locator("#receipts button").click();
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#note")).toContainText("Cancellation confirmed");
+  await expect(page.locator("#note")).toContainText("refresh failed");
+  await expect(page.locator("#hint")).toContainText("stale");
+  await expect(page.locator("#active")).toHaveText("0");
+});
+
+test("replayed reservation stays replayed when its dashboard refresh fails", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  await page.click("#book");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#units")).toHaveText("1");
+  const receipt = await page.locator("#receipts code").innerText();
+  await page.route("**/status", (route) => route.abort());
+  await page.click("#retry");
+  await expect(page.locator("#note")).toContainText("Same receipt returned");
+  await expect(page.locator("#note")).toContainText("refresh failed");
+  await expect(page.locator("#hint")).toContainText(receipt);
+  await expect(page.locator("#units")).toHaveText("1");
+  await expect(page.locator("#replays")).toHaveText("0");
+  await page.getByRole("button", { name: "18:00" }).click();
+  await expect(page.locator("#book")).toBeEnabled();
+});
+
+test("server commit followed by an HTTP 500 is reconciled without a new write", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.uncheck("#drop");
+  await page.route("**/reserve", async (route) => {
+    await route.fetch();
+    await route.fulfill({
+      status: 500,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ error: "Simulated gateway failure after commit" }),
+    });
+  });
+  await page.click("#book");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await expect(page.locator("#book")).toBeDisabled();
+  await expect(page.locator("#attempts")).toHaveText("0");
+  await page.unroute("**/reserve");
+  await page.click("#check");
+  await expect(page.locator("#state")).toHaveText("Booking confirmed");
+  await expect(page.locator("#units")).toHaveText("1");
+  await expect(page.locator("#attempts")).toHaveText("1");
+});
+
+test("new sandbox clears an unresolved operation from the old session", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.click("#book");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#state")).toHaveText("Outcome unknown");
+  await page.click("#reset");
+  await page.getByText("Approve", { exact: true }).click();
+  await expect(page.locator("#units")).toHaveText("0");
+  await expect(page.locator("#retry")).toBeDisabled();
+  await expect(page.locator("#book")).toBeEnabled();
+});
+
+test("a lost cookie clears a legacy intent when a new session is created", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    sessionStorage.setItem("tp-intent-v2", "legacy-intent-from-old-session"),
+  );
+  await page.goto("/");
+  await expect(page.locator("#book")).toBeEnabled();
+  await expect(page.locator("#retry")).toBeDisabled();
+  await expect(page.locator("#note")).toContainText(
+    "session is no longer available",
+  );
 });
