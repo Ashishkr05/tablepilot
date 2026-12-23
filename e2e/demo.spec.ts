@@ -106,8 +106,10 @@ test("guided demo rejects a party larger than the restaurant can seat", async ({
 }) => {
   await page.goto("/");
   await page.locator("#prompt").fill("Book for 5 at 19:00");
+  await expect(page.locator("#book")).toBeEnabled();
   await page.locator("#book").click();
 
+  await expect(page.locator("#conversation .user-line")).toHaveCount(1);
   await expect(
     page.locator("#conversation .assistant-line").last(),
   ).toContainText("parties of one to four");
