@@ -67,8 +67,7 @@ export function ledger(path = ":memory:", now = Date.now) {
     !!db
       .prepare("SELECT 1 FROM sessions WHERE id=? AND expires>?")
       .get(session, now());
-  function open() {
-    db.prepare("DELETE FROM sessions WHERE expires<=?").run(now());
+  function createSession() {
     const id = randomUUID();
     const generation = randomUUID();
     db.prepare(
@@ -76,23 +75,51 @@ export function ledger(path = ":memory:", now = Date.now) {
     ).run(id, now() + 3600000, generation);
     return id;
   }
+  function open() {
+    db.prepare("DELETE FROM sessions WHERE expires<=?").run(now());
+    return createSession();
+  }
+  function assertGeneration(session: string, expectedGeneration: string) {
+    if (!alive(session))
+      throw new Problem(401, "Session expired. Start a new sandbox.");
+    const current = db
+      .prepare("SELECT generation FROM sessions WHERE id=?")
+      .get(session) as { generation: string } | undefined;
+    if (!current || current.generation !== expectedGeneration)
+      throw new Problem(
+        409,
+        "Sandbox changed. Review the current sandbox before continuing.",
+      );
+  }
+  function reset(session: string, expectedGeneration: string) {
+    return transaction(() => {
+      assertGeneration(session, expectedGeneration);
+      db.prepare("DELETE FROM sessions WHERE id=?").run(session);
+      return createSession();
+    });
+  }
   function revoke(session: string) {
     db.prepare("DELETE FROM sessions WHERE id=?").run(session);
   }
-  function approve(session: string, details: Selection) {
-    if (!alive(session))
-      throw new Problem(401, "Session expired. Start a new sandbox.");
-    if (!valid(details))
-      throw new Problem(400, "Invalid seating or party size");
-    const intent = randomUUID();
-    db.prepare("INSERT INTO approvals VALUES (?,?,?,?,?)").run(
-      session,
-      intent,
-      details.slot,
-      details.guests,
-      now() + 120000,
-    );
-    return { intent };
+  function approve(
+    session: string,
+    details: Selection,
+    expectedGeneration: string,
+  ) {
+    return transaction(() => {
+      assertGeneration(session, expectedGeneration);
+      if (!valid(details))
+        throw new Problem(400, "Invalid seating or party size");
+      const intent = randomUUID();
+      db.prepare("INSERT INTO approvals VALUES (?,?,?,?,?)").run(
+        session,
+        intent,
+        details.slot,
+        details.guests,
+        now() + 120000,
+      );
+      return { intent };
+    });
   }
   function usage(session: string) {
     return Number(
@@ -103,7 +130,11 @@ export function ledger(path = ":memory:", now = Date.now) {
         .get(session)!.n,
     );
   }
-  function reserve(session: string, intent: string) {
+  function reserve(
+    session: string,
+    intent: string,
+    expectedGeneration: string,
+  ) {
     const start = performance.now(),
       trace = randomUUID();
     return transaction(() => {
@@ -117,8 +148,7 @@ export function ledger(path = ":memory:", now = Date.now) {
         );
         return { outcome, status, receipt, trace };
       };
-      if (!alive(session))
-        throw new Problem(401, "Session expired. Start a new sandbox.");
+      assertGeneration(session, expectedGeneration);
       // A committed intent is replayable while its owning session is authorized,
       // even after the short-lived approval itself has expired.
       const existing = db
@@ -149,12 +179,21 @@ export function ledger(path = ":memory:", now = Date.now) {
       return record("created", 201, receipt);
     });
   }
-  function cancel(session: string, receipt: string) {
-    const result = db
-      .prepare("UPDATE reservations SET active=0 WHERE session=? AND receipt=?")
-      .run(session, receipt);
-    if (!result.changes) throw new Problem(404, "Unknown receipt");
-    return { outcome: "cancelled" };
+  function cancel(
+    session: string,
+    receipt: string,
+    expectedGeneration: string,
+  ) {
+    return transaction(() => {
+      assertGeneration(session, expectedGeneration);
+      const result = db
+        .prepare(
+          "UPDATE reservations SET active=0 WHERE session=? AND receipt=?",
+        )
+        .run(session, receipt);
+      if (!result.changes) throw new Problem(404, "Unknown receipt");
+      return { outcome: "cancelled" };
+    });
   }
   function snapshot(session: string) {
     const identity = db
@@ -188,6 +227,7 @@ export function ledger(path = ":memory:", now = Date.now) {
   }
   return {
     open,
+    reset,
     revoke,
     alive,
     approve,

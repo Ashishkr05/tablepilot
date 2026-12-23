@@ -71,7 +71,6 @@ let controller: AbortController | undefined;
 let snapshot: Snapshot;
 let stale = false;
 let conversation: ChatMessage[] = [];
-let queuedScenario: Scenario | undefined;
 let timeline: TimelineEntry[] = [];
 const seenTraces = new Set<string>();
 
@@ -132,13 +131,16 @@ function controls() {
   for (const id of ["reset", "book", "check", "mode", "guests", "drop"])
     if (document.getElementById(id)) button(id).disabled = busy;
   button("retry").disabled = busy || !operation;
-  button("book").disabled =
-    busy ||
-    operation?.state === "pending" ||
-    operation?.state === "unknown" ||
-    !snapshot?.available.includes(slot) ||
-    snapshot.units >= quota;
   const message = prompt.value.trim();
+  const unresolved =
+    operation?.state === "pending" || operation?.state === "unknown";
+  const directReservationReady =
+    !!snapshot &&
+    !!slot &&
+    snapshot.available.includes(slot) &&
+    snapshot.units < quota &&
+    !unresolved;
+  button("book").disabled = busy || (!message && !directReservationReady);
   const guests = select("guests").value;
   el("bookLabel").textContent = message
     ? "Ask assistant"
@@ -437,10 +439,24 @@ async function commit(): Promise<ReserveResult> {
   try {
     result = await post<ReserveResult>("reserve", {
       intent: current.intent,
+      expectedGeneration: current.generation,
       drop: (el("drop") as HTMLInputElement).checked,
     });
   } catch (error) {
     const status = error instanceof Rejected ? error.status : 0;
+    if (
+      status === 409 &&
+      error instanceof Rejected &&
+      error.message.startsWith("Sandbox changed")
+    ) {
+      saveOperation(undefined);
+      try {
+        await refresh();
+      } catch {
+        stale = true;
+      }
+      return { outcome: "sandbox_changed" };
+    }
     if (status === 401 || status === 403) {
       saveOperation(undefined);
       stale = true;
@@ -540,8 +556,14 @@ async function commit(): Promise<ReserveResult> {
   return result;
 }
 
-async function cancelReservation(receipt: string) {
-  const result = await post<{ outcome: string }>("cancel", { receipt });
+async function cancelReservation(
+  receipt: string,
+  expectedGeneration: string | undefined,
+) {
+  const result = await post<{ outcome: string }>("cancel", {
+    receipt,
+    expectedGeneration,
+  });
   if (operation?.receipt === receipt) {
     operation.state = "cancelled";
     saveOperation(operation);
@@ -711,6 +733,7 @@ async function startAssistant(
   receipt?: string,
 ) {
   const details = { slot, guests: Number(select("guests").value) };
+  const expectedGeneration = snapshot.generation;
   const live = select("mode").value === "live";
   const selectedScenario = scenario ?? scenarioFor(message);
   const input =
@@ -729,7 +752,19 @@ async function startAssistant(
   const activeReceipt =
     receipt ?? snapshot.bookings.find((booking) => booking.active)?.receipt;
   let businessOutcome: string | undefined;
+  let mutationMessage: string | undefined;
   let approvalDeclined = false;
+  const reservationBlock = (selection: Selection) => {
+    if (!expectedGeneration || snapshot.generation !== expectedGeneration)
+      return "Sandbox changed. Review the current sandbox before approving a reservation.";
+    if (operation?.state === "pending" || operation?.state === "unknown")
+      return "An earlier reservation is unresolved. Check its status or retry that intent first.";
+    if (!snapshot.available.includes(selection.slot))
+      return "That time is no longer available. Choose another time.";
+    if (snapshot.units >= quota)
+      return "This sandbox has no booking units left.";
+    return undefined;
+  };
   controller = new AbortController();
   const signal = AbortSignal.any([
     controller.signal,
@@ -814,6 +849,19 @@ async function startAssistant(
             : snapshot;
         },
         approve: async (action: ApprovalAction) => {
+          if (!expectedGeneration || snapshot.generation !== expectedGeneration) {
+            mutationMessage =
+              "Sandbox changed. Review the current sandbox before approving this action.";
+            addTimeline("Approval skipped", mutationMessage);
+            return false;
+          }
+          if (action.kind === "reservation") {
+            mutationMessage = reservationBlock(action.selection);
+            if (mutationMessage) {
+              addTimeline("Reservation approval skipped", mutationMessage);
+              return false;
+            }
+          }
           const approved =
             action.kind === "reservation"
               ? await confirmAction(
@@ -833,19 +881,40 @@ async function startAssistant(
                 ? `${action.selection.slot} · ${action.selection.guests} guests`
                 : `Cancellation · ${action.receipt}`,
             );
-          else {
+          else if (!mutationMessage) {
             approvalDeclined = true;
             addTimeline("Human approval declined", action.kind);
           }
           return approved;
         },
         reserve: async (selection) => {
-          if (!snapshot.available.includes(selection.slot))
-            return { outcome: "occupied" };
-          const approval = await post<{ intent: string }>("approve", selection);
+          mutationMessage = reservationBlock(selection);
+          if (mutationMessage) {
+            addTimeline("Reservation not submitted", mutationMessage);
+            return { outcome: "blocked" };
+          }
+          let approval: { intent: string };
+          try {
+            approval = await post<{ intent: string }>("approve", {
+              ...selection,
+              expectedGeneration,
+            });
+          } catch (error) {
+            if (error instanceof Rejected && error.status === 409) {
+              mutationMessage = error.message;
+              addTimeline("Reservation not submitted", mutationMessage);
+              try {
+                await refresh();
+              } catch {
+                // The approval rejection is still authoritative.
+              }
+              return { outcome: "blocked" };
+            }
+            throw error;
+          }
           saveOperation({
             intent: approval.intent,
-            generation: snapshot.generation,
+            generation: expectedGeneration,
             state: "pending",
           });
           addTimeline(
@@ -857,7 +926,10 @@ async function startAssistant(
           return result;
         },
         cancel: async (cancelReceipt) => {
-          const result = await cancelReservation(cancelReceipt);
+          const result = await cancelReservation(
+            cancelReceipt,
+            expectedGeneration,
+          );
           businessOutcome = result.outcome;
           return result;
         },
@@ -869,7 +941,13 @@ async function startAssistant(
     conversation = systemMessage ? [systemMessage, ...dialogue] : dialogue;
     renderConversation();
     if (!streamedText) streamed.remove();
-    if (stale && businessOutcome)
+    if (mutationMessage)
+      note(mutationMessage);
+    else if (businessOutcome === "sandbox_changed")
+      note(
+        "Sandbox changed. The reservation was not submitted. Review the current sandbox before trying again.",
+      );
+    else if (stale && businessOutcome)
       note(
         `${businessOutcome === "replayed" ? "Same receipt returned. No additional usage." : businessOutcome === "created" ? "Reservation confirmed by the server. One usage unit recorded." : businessOutcome === "cancelled" ? "Cancellation confirmed by the server. Its usage unit remains recorded." : `Server decision: ${businessOutcome}.`} Status refresh failed; use Check status to refresh.`,
       );
@@ -985,9 +1063,7 @@ button("book").onclick = () =>
     const message =
       prompt.value.trim() ||
       `Please reserve a table at ${slot} for ${select("guests").value}.`;
-    const scenario = queuedScenario ?? scenarioFor(message);
-    queuedScenario = undefined;
-    await startAssistant(message, scenario);
+    await startAssistant(message, scenarioFor(message));
   });
 
 el("prompt").addEventListener("keydown", (event) => {
@@ -1010,7 +1086,6 @@ for (const quick of document.querySelectorAll<HTMLButtonElement>(
       status: "What is the status of my reservation?",
       cancel: "Please cancel my reservation.",
     };
-    queuedScenario = scenario;
     prompt.value = prompts[scenario];
     controls();
     button("book").click();
@@ -1021,6 +1096,7 @@ button("retry").onclick = () =>
     if (!operation) return;
     const result = await post<ReserveResult>("reserve", {
       intent: operation.intent,
+      expectedGeneration: operation.generation,
       drop: false,
     });
     operation.state =
@@ -1084,7 +1160,10 @@ button("reset").onclick = () =>
       ))
     )
       return;
-    await post("session", { reset: true });
+    await post("session", {
+      reset: true,
+      expectedGeneration: snapshot.generation,
+    });
     saveOperation(undefined);
     conversation = [];
     timeline = [];

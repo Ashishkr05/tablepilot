@@ -24,7 +24,7 @@ Open <http://127.0.0.1:4607>. `npm run lab` explicitly enables the controlled po
 
 ## Reproduce the signature scenario
 
-1. Keep **Guided demo** selected and **Simulate a lost confirmation** checked.
+1. Select **Guided demo**, then enable **Simulate a lost confirmation**.
 2. Choose a time and party size, then use the reservation button and approve the details shown.
 3. The server commits the booking and closes the response. The browser reports **Outcome unknown** because it did not receive an authoritative receipt.
 4. Choose **Check status**. The session record reveals the original booking and receipt.
@@ -87,8 +87,9 @@ sequenceDiagram
 
 - SQLite transaction commits the reservation and usage record together. A usage-write failure rolls back the reservation.
 - A session-bound intent is idempotent within its authorized session. Replaying a committed intent returns its original receipt and does not consume another unit.
+- Each sandbox has its own session, reservation inventory, and three-unit booking quota. A table booked in one sandbox remains available in another.
 - Intent identity is explicit. A new approved intent is a new business operation, even when reservation details match.
-- Approval, session and sandbox generation checks authorize writes. An operation ID by itself is not authorization. Reset revokes the prior session.
+- Approval, session and sandbox generation checks authorize writes. The server compares the expected generation with the session from the current cookie on approval, reservation, cancellation, and reset. An operation ID by itself is not authorization. Reset revokes the prior session.
 - A missing HTTP response is an unknown outcome until status reconciliation or same-intent replay provides an authoritative result. The UI does not automatically retry a write.
 - Cancellation releases the table while retaining the original usage record.
 - Local fault injection closes the response after commit. It is only enabled by the lab entry point and restricted by runtime configuration.

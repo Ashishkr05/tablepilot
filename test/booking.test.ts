@@ -10,6 +10,18 @@ import { ledger } from "../src/ledger.ts";
 import { run, scripted } from "../src/assistant.ts";
 import { slots } from "../src/domain.ts";
 const table = { guests: 2, slot: "19:00" };
+function generation(db: ReturnType<typeof ledger>, id: string) {
+  return db.snapshot(id).generation!;
+}
+function approve(db: ReturnType<typeof ledger>, id: string, details: typeof table) {
+  return db.approve(id, details, generation(db, id));
+}
+function reserve(db: ReturnType<typeof ledger>, id: string, intent: string) {
+  return db.reserve(id, intent, generation(db, id));
+}
+function cancel(db: ReturnType<typeof ledger>, id: string, receipt: string) {
+  return db.cancel(id, receipt, generation(db, id));
+}
 function file(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tp-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -57,15 +69,15 @@ test("quota, expired approval and inventory checks cannot block a committed repl
   const db = ledger(":memory:", () => now),
     id = db.open();
   const intents = slots.map(
-    (slot) => db.approve(id, { slot, guests: 2 }).intent,
+    (slot) => approve(db, id, { slot, guests: 2 }).intent,
   );
-  const first = db.reserve(id, intents[0]);
+  const first = reserve(db, id, intents[0]);
   for (const key of intents.slice(1, 3))
-    assert.equal(db.reserve(id, key).status, 201);
-  assert.equal(db.reserve(id, intents[3]).outcome, "quota exhausted");
+    assert.equal(reserve(db, id, key).status, 201);
+  assert.equal(reserve(db, id, intents[3]).outcome, "quota exhausted");
   now = 121000;
-  assert.equal(db.reserve(id, intents[4]).outcome, "expired");
-  assert.equal(db.reserve(id, intents[0]).receipt, first.receipt);
+  assert.equal(reserve(db, id, intents[4]).outcome, "expired");
+  assert.equal(reserve(db, id, intents[0]).receipt, first.receipt);
   assert.equal(db.snapshot(id).units, 3);
   now = 3600001;
   assert.equal(db.alive(id), false);
@@ -75,66 +87,94 @@ test("expired sessions cannot replay and explicit revocation removes authority",
   let now = 0;
   const db = ledger(":memory:", () => now),
     id = db.open(),
-    committed = db.approve(id, table),
-    uncommitted = db.approve(id, { ...table, slot: "19:30" });
-  const original = db.reserve(id, committed.intent);
+    committed = approve(db, id, table),
+    uncommitted = approve(db, id, { ...table, slot: "19:30" });
+  const original = reserve(db, id, committed.intent);
   now = 3600001;
-  assert.throws(() => db.reserve(id, uncommitted.intent), /Session expired/);
-  assert.throws(() => db.reserve(id, committed.intent), /Session expired/);
+  assert.throws(() => reserve(db, id, uncommitted.intent), /Session expired/);
+  assert.throws(() => reserve(db, id, committed.intent), /Session expired/);
   const replacement = db.open();
   assert.notEqual(replacement, id);
-  assert.throws(() => db.reserve(id, committed.intent), /Session expired/);
+  assert.throws(() => reserve(db, id, committed.intent), /Session expired/);
   assert.equal(db.snapshot(replacement).units, 0);
   assert.equal(db.snapshot(id).bookings.length, 0);
   assert.equal(original.status, 201);
   const active = db.open();
-  const approved = db.approve(active, table);
-  const receipt = db.reserve(active, approved.intent).receipt;
+  const approved = approve(db, active, table);
+  const receipt = reserve(db, active, approved.intent).receipt;
   db.revoke(active);
-  assert.throws(() => db.reserve(active, approved.intent), /Session expired/);
-  assert.throws(() => db.cancel(active, receipt!), /Unknown receipt/);
+  assert.throws(() => reserve(db, active, approved.intent), /Session expired/);
+  assert.throws(() => cancel(db, active, receipt!), /Session expired/);
   db.close();
 });
 test("unknown approvals and foreign cancellation are rejected", () => {
   const db = ledger(),
     a = db.open(),
     b = db.open();
-  const { intent } = db.approve(a, table);
-  assert.throws(() => db.reserve(b, intent), /Approval required/);
-  const { receipt } = db.reserve(a, intent);
-  assert.throws(() => db.cancel(b, receipt!), /Unknown receipt/);
+  const { intent } = approve(db, a, table);
+  assert.throws(() => reserve(db, b, intent), /Approval required/);
+  const { receipt } = reserve(db, a, intent);
+  assert.throws(() => cancel(db, b, receipt!), /Unknown receipt/);
   assert.equal(db.snapshot(b).units, 0);
   assert.equal(db.snapshot(b).bookings.length, 0);
+  db.close();
+});
+test("reservation, cancellation and reset reject stale sandbox generations", () => {
+  const db = ledger();
+  const oldSession = db.open();
+  const oldGeneration = generation(db, oldSession);
+  const oldApproval = approve(db, oldSession, table);
+  const oldReceipt = reserve(db, oldSession, oldApproval.intent).receipt!;
+
+  const replacement = db.reset(oldSession, oldGeneration);
+  const newGeneration = generation(db, replacement);
+  assert.notEqual(newGeneration, oldGeneration);
+  assert.throws(() => db.approve(replacement, table, oldGeneration), /Sandbox changed/);
+  assert.throws(
+    () => db.reserve(replacement, oldApproval.intent, oldGeneration),
+    /Sandbox changed/,
+  );
+  assert.throws(
+    () => db.cancel(replacement, oldReceipt, oldGeneration),
+    /Sandbox changed/,
+  );
+  assert.throws(() => db.reset(replacement, oldGeneration), /Sandbox changed/);
+  assert.equal(db.snapshot(replacement).bookings.length, 0);
+  assert.equal(db.snapshot(replacement).units, 0);
+
+  const fresh = approve(db, replacement, table);
+  assert.equal(reserve(db, replacement, fresh.intent).outcome, "created");
+  assert.equal(db.snapshot(replacement).units, 1);
   db.close();
 });
 test("invalid requests cannot receive approvals", () => {
   const db = ledger(),
     id = db.open();
   for (const guests of [0, 1.5, 5])
-    assert.throws(() => db.approve(id, { ...table, guests }));
-  assert.throws(() => db.approve(id, { ...table, slot: "03:00" }));
+    assert.throws(() => approve(db, id, { ...table, guests }));
+  assert.throws(() => approve(db, id, { ...table, slot: "03:00" }));
   db.close();
 });
 test("cancellation releases inventory, preserves units and never resurrects on retry", () => {
   const db = ledger(),
     id = db.open();
-  const { intent } = db.approve(id, table);
-  const { receipt } = db.reserve(id, intent);
-  db.cancel(id, receipt!);
-  db.cancel(id, receipt!);
-  assert.equal(db.reserve(id, intent).outcome, "cancelled");
-  assert.equal(db.reserve(id, db.approve(id, table).intent).outcome, "created");
+  const { intent } = approve(db, id, table);
+  const { receipt } = reserve(db, id, intent);
+  cancel(db, id, receipt!);
+  cancel(db, id, receipt!);
+  assert.equal(reserve(db, id, intent).outcome, "cancelled");
+  assert.equal(reserve(db, id, approve(db, id, table).intent).outcome, "created");
   assert.equal(db.snapshot(id).units, 2);
   db.close();
 });
 test("a fresh approved intent is a distinct reservation operation", () => {
   const db = ledger(),
     id = db.open();
-  const first = db.approve(id, table),
-    second = db.approve(id, { ...table, slot: "19:30" });
+  const first = approve(db, id, table),
+    second = approve(db, id, { ...table, slot: "19:30" });
   assert.notEqual(first.intent, second.intent);
-  assert.equal(db.reserve(id, first.intent).outcome, "created");
-  assert.equal(db.reserve(id, second.intent).outcome, "created");
+  assert.equal(reserve(db, id, first.intent).outcome, "created");
+  assert.equal(reserve(db, id, second.intent).outcome, "created");
   assert.equal(db.snapshot(id).units, 2);
   db.close();
 });
@@ -142,11 +182,15 @@ test("process restart preserves intent and original receipt", (t) => {
   const path = file(t),
     db = ledger(path),
     id = db.open(),
-    { intent } = db.approve(id, table);
-  const first = db.reserve(id, intent);
+    { intent } = approve(db, id, table);
+  const expectedGeneration = generation(db, id);
+  const first = reserve(db, id, intent);
   db.close();
   const next = ledger(path);
-  assert.equal(next.reserve(id, intent).receipt, first.receipt);
+  assert.equal(
+    next.reserve(id, intent, expectedGeneration).receipt,
+    first.receipt,
+  );
   assert.equal(next.snapshot(id).units, 1);
   next.close();
 });
@@ -177,17 +221,17 @@ test("a metering failure rolls back inventory and leaves the approval usable", (
   const path = file(t),
     db = ledger(path),
     id = db.open(),
-    { intent } = db.approve(id, table);
+    { intent } = approve(db, id, table);
   const fault = new DatabaseSync(path);
   fault.exec(
     "CREATE TRIGGER fail BEFORE INSERT ON units BEGIN SELECT RAISE(ABORT,'meter offline'); END;",
   );
-  assert.throws(() => db.reserve(id, intent), /meter offline/);
+  assert.throws(() => reserve(db, id, intent), /meter offline/);
   assert.equal(db.snapshot(id).bookings.length, 0);
   assert.equal(db.snapshot(id).units, 0);
   fault.exec("DROP TRIGGER fail");
   fault.close();
-  assert.equal(db.reserve(id, intent).status, 201);
+  assert.equal(reserve(db, id, intent).status, 201);
   db.close();
 });
 async function api(
@@ -213,7 +257,14 @@ async function api(
   const [line] = await once(server.stdout, "data");
   const url = line.toString().trim();
   let cookie = "";
-  async function post(path: string, data = {}, headers = {}) {
+  let expectedGeneration = "";
+  async function post(
+    path: string,
+    data: Record<string, unknown> = {},
+    headers: Record<string, string> = {},
+  ) {
+    const mutation = ["approve", "reserve", "cancel"].includes(path);
+    const reset = path === "session" && data.reset === true;
     const r = await fetch(url + "/" + path, {
       method: "POST",
       headers: {
@@ -222,10 +273,17 @@ async function api(
         cookie,
         ...headers,
       },
-      body: JSON.stringify(data),
+      body: JSON.stringify(
+        mutation || reset ? { ...data, expectedGeneration } : data,
+      ),
     });
     if (r.headers.has("set-cookie"))
       cookie = r.headers.get("set-cookie")!.split(";")[0];
+    const result = (await r.clone().json().catch(() => undefined)) as
+      | { generation?: unknown }
+      | undefined;
+    if (typeof result?.generation === "string")
+      expectedGeneration = result.generation;
     return r;
   }
   post.cookie = () => cookie;

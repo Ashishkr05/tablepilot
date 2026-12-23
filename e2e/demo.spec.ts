@@ -13,6 +13,80 @@ test("reservation action follows the selected time and party size", async ({
   await page.getByText("Not now", { exact: true }).click();
   await expect(page.locator("#attempts")).toHaveText("0");
 });
+
+test("a stale approval cannot write into the replacement sandbox", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  const firstTab = await context.newPage();
+  const secondTab = await context.newPage();
+  try {
+    await firstTab.goto("/");
+    await firstTab.locator("#book").click();
+    await expect(firstTab.locator("#action")).toHaveText("Reserve 19:00?");
+
+    await secondTab.goto("/");
+    await secondTab.locator("#reset").click();
+    await expect(secondTab.locator("#action")).toHaveText(
+      "Start a new dinner service?",
+    );
+    await secondTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(secondTab.locator("#state")).toHaveText(
+      "Ready to plan your evening",
+    );
+
+    await firstTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(firstTab.locator("#note")).toContainText(/sandbox changed/i);
+    await secondTab.locator("#check").click();
+    await expect(secondTab.locator("#active")).toHaveText("0");
+    await expect(secondTab.locator("#units")).toHaveText("0");
+
+    await secondTab.locator("#book").click();
+    await secondTab.getByRole("button", { name: "Approve action" }).click();
+    await expect(secondTab.locator("#active")).toHaveText("1");
+    await expect(secondTab.locator("#units")).toHaveText("1");
+  } finally {
+    await context.close();
+  }
+});
+
+test("read-only assistant questions remain available after booking and at quota", async ({
+  page,
+}) => {
+  await page.goto("/");
+  for (const time of ["18:00", "18:30", "19:00"]) {
+    await page.getByRole("button", { name: `${time}, available` }).click();
+    await page.locator("#book").click();
+    await page.getByRole("button", { name: "Approve action" }).click();
+    await expect(page.locator("#units")).toHaveText(String(
+      ["18:00", "18:30", "19:00"].indexOf(time) + 1,
+    ));
+  }
+
+  for (const [question, answer] of [
+    ["What dinner times are available?", "These dinner times are open"],
+    ["Tell me about The Orchard.", "The Orchard:"],
+    ["What is my reservation status?", "The server record shows confirmed"],
+  ]) {
+    await page.locator("#prompt").fill(question);
+    await expect(page.locator("#book")).toBeEnabled();
+    await page.locator("#book").click();
+    await expect(page.locator("#conversation .assistant-line").last()).toContainText(
+      answer,
+    );
+  }
+  await expect(page.locator("#units")).toHaveText("3");
+  await expect(page.locator("#attempts")).toHaveText("3");
+
+  await page.getByRole("button", { name: "20:30, available" }).click();
+  await page.locator("#prompt").fill("Please reserve a table at 20:30.");
+  await page.locator("#book").click();
+  await expect(page.locator("#note")).toContainText("no booking units left");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.locator("#units")).toHaveText("3");
+  await expect(page.locator("#attempts")).toHaveText("3");
+});
+
 test("recover after interrupted commit and replay after refresh", async ({
   page,
 }) => {
