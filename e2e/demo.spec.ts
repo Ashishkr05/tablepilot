@@ -1,8 +1,23 @@
 import { test, expect } from "@playwright/test";
+test("reservation action follows the selected time and party size", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("#bookLabel")).toHaveText("Reserve for 2 at 19:00");
+  await page.getByLabel("Party size").selectOption("3");
+  await page.getByRole("button", { name: "19:30, available" }).click();
+  await expect(page.locator("#bookLabel")).toHaveText("Reserve for 3 at 19:30");
+  await page.locator("#book").click();
+  await expect(page.locator("#action")).toHaveText("Reserve 19:30?");
+  await expect(page.locator("#details")).toContainText("3 guests");
+  await page.getByText("Not now", { exact: true }).click();
+  await expect(page.locator("#attempts")).toHaveText("0");
+});
 test("recover after interrupted commit and replay after refresh", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.check("#drop");
   await page.click("#book");
   await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
@@ -31,7 +46,7 @@ test("phone layout, decline and normal commit", async ({ page }) => {
   await page.getByText("Not now", { exact: true }).click();
   await expect(page.locator("#note")).toContainText(/declined/i);
   await expect(page.locator("#attempts")).toHaveText("0");
-  await page.uncheck("#drop");
+  await expect(page.locator("#drop")).not.toBeChecked();
   await page.click("#book");
   await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#active")).toHaveText("1");
@@ -136,6 +151,7 @@ test("new sandbox clears an unresolved operation from the old session", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.check("#drop");
   await page.click("#book");
   await page.getByRole("button", { name: "Approve action" }).click();
   await expect(page.locator("#state")).toHaveText("Outcome unknown");
@@ -186,27 +202,33 @@ test("Stop closes a pending approval and prevents the reservation write", async 
   await expect(page.locator("#attempts")).toHaveText("0");
 });
 
-test("Tab and Enter approve the focused reservation action", async ({ page }) => {
+test("Tab and Enter approve the focused reservation action", async ({
+  page,
+}) => {
   await page.goto("/");
   await page.uncheck("#drop");
   await page.locator("#book").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "Approve action" })).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Approve action" }),
+  ).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
   await expect(page.locator("#active")).toHaveText("1");
 });
 
-test("tablet reservation layout has no horizontal overflow", async ({ page }) => {
+test("tablet reservation layout has no horizontal overflow", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 820, height: 1180 });
   await page.goto("/");
-  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(
-    true,
-  );
+  expect(
+    await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+  ).toBe(true);
   await page.getByRole("button", { name: "Reliability lab" }).click();
-  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(
-    true,
-  );
+  expect(
+    await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+  ).toBe(true);
 });

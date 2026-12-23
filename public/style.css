@@ -1178,6 +1178,15 @@ dialog #details {
     height: 250px;
   }
 }
+@media (min-width: 761px) and (max-width: 900px) {
+  .welcome-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+  .welcome-copy {
+    max-width: 640px;
+  }
+}
 @media (max-width: 760px) {
   .site-header {
     min-height: 68px;

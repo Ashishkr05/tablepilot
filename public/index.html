@@ -114,8 +114,8 @@
             <div class="welcome-footnote">
               <span class="footnote-icon">i</span
               ><span
-                >A fictional dinner service, built to make booking feel simple
-                and recovery feel dependable.</span
+                >Choose a time or ask the assistant. This demo uses fictional
+                bookings.</span
               >
             </div>
           </section>
@@ -127,7 +127,7 @@
                 ><span class="status-dot"></span> TAKING RESERVATIONS</span
               >
             </div>
-            <h2 id="bookingTitle">Find your evening.</h2>
+            <h2 id="bookingTitle">Reserve a table</h2>
             <p class="card-intro">
               Choose a time and party size, or ask the assistant to help.
             </p>
@@ -190,7 +190,7 @@
               <div class="assistant-heading">
                 <span class="assistant-avatar" aria-hidden="true">t.</span>
                 <div>
-                  <h3 id="assistantTitle">Your host, with a little help</h3>
+                  <h3 id="assistantTitle">Reservation assistant</h3>
                   <p id="modeDescription">
                     Guided demo · no account or extension needed
                   </p>
@@ -233,7 +233,8 @@
                   type="button"
                   aria-label="Send message"
                 >
-                  <span>Send</span><span aria-hidden="true">↗</span>
+                  <span id="bookLabel">Reserve for 2 at 19:00</span
+                  ><span aria-hidden="true">↗</span>
                 </button>
                 <button id="stop" class="stop-button" type="button" hidden>
                   Stop
@@ -243,8 +244,8 @@
                 <span>Reservations are only made after your approval.</span
                 ><span id="failure" hidden
                   ><label class="failure-toggle"
-                    ><input id="drop" type="checkbox" checked /> Interrupt first
-                    reply</label
+                    ><input id="drop" type="checkbox" /> Simulate a lost
+                    confirmation</label
                   ></span
                 >
               </div>
@@ -380,8 +381,8 @@
         <aside class="lab-footnote">
           <span>How to reproduce the signature scenario</span>
           <p>
-            Return to Reserve, leave “Interrupt first reply” selected, make a
-            booking and approve it. The server commits before the connection
+            Return to Reserve and select “Simulate a lost confirmation,” then
+            make a booking and approve it. The server commits before the connection
             closes. Check status, then retry the same intent. Expect two
             attempts, one replay, one receipt and one usage unit.
           </p>
@@ -417,6 +418,11 @@
         </button>
       </form>
     </dialog>
-    <script type="module" src="/app.js"></script>
+    <script type="module">
+      if (new URLSearchParams(location.search).has("code") ||
+          new URLSearchParams(location.search).has("error"))
+        await import("/callback.js");
+      else await import("/app.js");
+    </script>
   </body>
 </html>

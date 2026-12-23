@@ -66,6 +66,7 @@ let operation = loadOperation();
 let slot = "19:00";
 let busy = false;
 let client: AiConnect | undefined;
+let connectionAttempt = 0;
 let controller: AbortController | undefined;
 let snapshot: Snapshot;
 let stale = false;
@@ -137,6 +138,19 @@ function controls() {
     operation?.state === "unknown" ||
     !snapshot?.available.includes(slot) ||
     snapshot.units >= quota;
+  const message = prompt.value.trim();
+  const guests = select("guests").value;
+  el("bookLabel").textContent = message
+    ? "Ask assistant"
+    : slot
+      ? `Reserve for ${guests} at ${slot}`
+      : "Choose a time";
+  button("book").setAttribute(
+    "aria-label",
+    message
+      ? "Ask the reservation assistant"
+      : `Reserve for ${guests} at ${slot || "a selected time"}`,
+  );
   for (const b of document.querySelectorAll<HTMLButtonElement>("#slots button"))
     b.disabled = busy || !snapshot.available.includes(b.innerText);
   for (const b of document.querySelectorAll<HTMLButtonElement>(
@@ -216,7 +230,7 @@ function renderTimeline() {
     });
     seenTraces.add(trace);
   }
-  entries.sort((a, b) => b.at - a.at);
+  entries.sort((a, b) => a.at - b.at);
   if (!entries.length) {
     const empty = document.createElement("li");
     empty.className = "lifecycle-empty";
@@ -224,7 +238,7 @@ function renderTimeline() {
     list.append(empty);
     return;
   }
-  for (const entry of entries.slice(0, 12)) {
+  for (const entry of entries.slice(-12)) {
     const item = document.createElement("li");
     const marker = document.createElement("span");
     const copy = document.createElement("span");
@@ -558,6 +572,7 @@ function renderAccounts() {
   const host = el("accounts");
   host.replaceChildren();
   if (!client) return;
+  const signingIn = client.state.status === "signingIn";
   for (const account of client.webAccounts) {
     const signIn = document.createElement("button");
     signIn.type = "button";
@@ -565,18 +580,37 @@ function renderAccounts() {
       account === "openrouter"
         ? "Sign in with OpenRouter"
         : "Sign in with TensorPass";
+    signIn.disabled = signingIn;
     signIn.onclick = () =>
       task(async () => {
-        note(
-          `Opening ${account === "openrouter" ? "OpenRouter" : "TensorPass"} sign-in…`,
-        );
+        const current = wallet();
+        const attempt = ++connectionAttempt;
+        note(`Waiting for ${account === "openrouter" ? "OpenRouter" : "TensorPass"} authorization…`);
         try {
-          await wallet().signIn(account as WebAccountId);
+          await current.signIn(account as WebAccountId);
+          if (attempt !== connectionAttempt) return;
+          const state = await current.settledState();
+          if (attempt !== connectionAttempt) return;
           updateConnection();
-          note(
-            "AI Connect sign-in completed. Your credential remains in this browser on this site.",
-          );
+          if (state.status === "connected") {
+            note(`Connected. Answers are coming from ${state.providerName}${state.model ? ` · ${state.model}` : ""}.`);
+          } else if (state.status === "noWallet" && state.signInFailure) {
+            const result = {
+              declined: "was declined",
+              expired: "timed out",
+              failed: "failed during provider authorization",
+            }[state.signInFailure.reason];
+            note(`${state.signInFailure.account} sign-in ${result}. No provider session was established.`);
+          } else if (state.status === "noWallet") {
+            note("Sign-in ended without connecting an account. You can try again or use Guided demo.");
+          } else if (state.status === "error") {
+            note(`AI Connect could not connect: ${state.message}`);
+          } else {
+            note("AI Connect did not establish a provider session. Try again or use Guided demo.");
+          }
         } catch (error) {
+          if (attempt !== connectionAttempt) return;
+          updateConnection();
           note(
             error instanceof Error
               ? error.message
@@ -602,7 +636,7 @@ function updateConnection() {
       ? `TensorPass free answers available · ${state.free.left ?? "limited"} remaining.`
       : state.free?.ended
         ? "Free answers are not currently available."
-        : "No wallet found. Choose an extension-free account below.";
+        : "No AI Wallet detected. Sign in with OpenRouter below, or use Guided demo.";
     button("connect").textContent = "Check AI Wallet connection";
   } else if (state.status === "signingIn") {
     connection.textContent = `Signing in to ${state.account}…`;
@@ -610,6 +644,10 @@ function updateConnection() {
   } else if (state.status === "error") {
     connection.textContent = state.message;
     button("connect").textContent = "Try connection again";
+  } else if (state.status === "disconnected") {
+    connection.textContent =
+      "AI Wallet is not connected. You can sign in with OpenRouter below.";
+    button("connect").textContent = "Connect AI Wallet";
   } else {
     connection.textContent =
       state.status === "connecting"
@@ -622,7 +660,11 @@ function updateConnection() {
 
 function wallet() {
   if (!client) {
-    client = new AiConnect({ siteKey: snapshot.siteKey });
+    client = new AiConnect({
+      siteKey: snapshot.siteKey,
+      signInCallback: new URL("/signin-callback.html", location.href).href,
+    });
+    updateConnection();
     client.subscribe(updateConnection);
   }
   updateConnection();
@@ -919,21 +961,24 @@ select("mode").onchange = () => {
   if (live) wallet();
 };
 
-button("connect").onclick = () =>
-  task(async () => {
-    const current = wallet();
+button("connect").onclick = () => {
+  const current = wallet();
+  if (current.state.status === "signingIn") {
+    connectionAttempt++;
+    current.cancelSignIn();
+    updateConnection();
+    note("OpenRouter sign-in cancelled. You can try again or use Guided demo.");
+    return;
+  }
+  void task(async () => {
     const state = current.state;
-    if (state.status === "signingIn") {
-      current.cancelSignIn();
-      updateConnection();
-      return;
-    }
     if (state.status === "connected") {
       if (state.account) await current.signOut();
       else await current.disconnect();
     } else await current.connect();
     updateConnection();
   });
+};
 
 button("book").onclick = () =>
   task(async () => {
@@ -951,6 +996,7 @@ el("prompt").addEventListener("keydown", (event) => {
     if (!busy) button("book").click();
   }
 });
+el("prompt").addEventListener("input", controls);
 
 for (const quick of document.querySelectorAll<HTMLButtonElement>(
   "[data-prompt]",
@@ -966,6 +1012,7 @@ for (const quick of document.querySelectorAll<HTMLButtonElement>(
     };
     queuedScenario = scenario;
     prompt.value = prompts[scenario];
+    controls();
     button("book").click();
   };
 
@@ -1082,6 +1129,6 @@ void task(async () => {
     }
   }
   render(data);
-  if (!clearedOperation) note("Guided demo · real AI Connect tool loop.");
+  if (!clearedOperation) note("Guided demo · scripted replies, SDK tools.");
   if (location.hash === "#reliability") setView("lab");
 });

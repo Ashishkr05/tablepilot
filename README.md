@@ -1,12 +1,14 @@
 # TablePilot
 
-TablePilot is a fictional restaurant reservation experience and a focused reliability lab built with TensorPass AI Connect. It demonstrates a common distributed-systems failure: a booking commits, but the response is interrupted before the visitor receives its receipt. Reconciliation and same-intent replay recover that receipt without creating another booking or charging another usage unit.
+TablePilot is a small restaurant reservation app built with TensorPass AI Connect. The guided demo shows a booking being committed, its reply getting lost, and the original receipt coming back on retry.
 
 ![TablePilot reservation experience](docs/media/desktop.png)
 
 | Tablet | Mobile |
 | --- | --- |
 | ![Tablet reservation experience](docs/media/tablet.png) | ![Mobile reservation experience](docs/media/mobile.png) |
+
+Additional captures: [1280 px laptop](docs/media/laptop.png), [1024 px tablet landscape](docs/media/tablet-landscape.png), and [360 px phone](docs/media/small-phone.png).
 
 ## Run locally
 
@@ -22,8 +24,8 @@ Open <http://127.0.0.1:4607>. `npm run lab` explicitly enables the controlled po
 
 ## Reproduce the signature scenario
 
-1. Keep **Guided demo** selected and **Interrupt first reply** checked.
-2. Send “Book a table” and approve the shown time and party size.
+1. Keep **Guided demo** selected and **Simulate a lost confirmation** checked.
+2. Choose a time and party size, then use the reservation button and approve the details shown.
 3. The server commits the booking and closes the response. The browser reports **Outcome unknown** because it did not receive an authoritative receipt.
 4. Choose **Check status**. The session record reveals the original booking and receipt.
 5. Choose **Retry same intent**. The server returns the original receipt.
@@ -33,7 +35,7 @@ The guided mode uses a deterministic `ProviderSession` through the SDK's actual 
 
 ![Reliability lab after interrupted commit and replay](docs/media/reliability.png)
 
-[Watch the recorded browser walkthrough](docs/media/recovery-walkthrough.webm). It was captured from a real local browser session using the guided provider; it is not a screenshot slideshow.
+[Watch the 59-second browser walkthrough](docs/media/recovery-walkthrough.webm). It was recorded in a real local browser using the guided provider and synthetic data.
 
 ## TensorPass AI Connect
 
@@ -42,6 +44,8 @@ The installed dependency is `@tensorpass/aiconnect` 0.1.26. Both modes use the o
 - **Guided demo** needs no credentials and is deterministic.
 - **Live AI Connect** obtains a `ProviderSession` from the official client. In a browser without the extension, documented web-account sign-in is available for supported accounts. A configured public site key can enable limited TensorPass free answers where offered. These are optional; no credential is shipped in the repository.
 - Live provider execution was not verified in this environment because no account authorization or site key was supplied. The UI identifies this mode and surfaces connection/provider failures. No scripted output is presented as live.
+
+To use TensorPass free answers where available, create a public site key in the [TensorPass site owners' page](https://plan.tensorpass.app/sites), copy `.env.example` to `.env`, and set `PUBLIC_SITE_KEY`. The key is public and is sent to the browser; keep it out of Git so it can be managed or revoked. Both `npm start` and `npm run lab` load `.env`. OpenRouter sign-in does not need a site key, though answers use the account's credits. Guided demo needs neither.
 
 References: [AI Connect client](https://tensorpass.app/docs/reference/core/client), [web accounts](https://tensorpass.app/docs/providers/web-accounts), [site key quickstart](https://tensorpass.app/docs/quickstart/site-key), [SDK repository](https://github.com/tensorpass/aiconnect).
 
@@ -106,7 +110,7 @@ docker compose build
 
 `npm test` covers SDK tool-loop behavior, approval, provider/tool failures, concurrency, rollback, idempotent replay, session isolation, persistence, request validation, and fault-injection boundaries. Playwright exercises interruption recovery, cancellation, refresh failure, reset, and mobile interaction. Docker uses a named volume; do not remove it to reset a demonstration database.
 
-To recapture screenshots and the genuine local walkthrough after building, run `node scripts/capture.mjs`. Artifacts are written to `docs/media/` using isolated in-memory data.
+To recapture the desktop, laptop, tablet, and phone screenshots and the local walkthrough, run `npm run build` followed by `npm run capture`. The capture uses an isolated in-memory database and the guided provider.
 
 ## Configuration
 

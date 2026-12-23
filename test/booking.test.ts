@@ -190,7 +190,12 @@ test("a metering failure rolls back inventory and leaves the approval usable", (
   assert.equal(db.reserve(id, intent).status, 201);
   db.close();
 });
-async function api(t: TestContext, limit = 500, faults = "1") {
+async function api(
+  t: TestContext,
+  limit = 500,
+  faults = "1",
+  publicSiteKey?: string,
+) {
   const server = spawn(process.execPath, ["src/server.ts"], {
     env: {
       ...process.env,
@@ -199,6 +204,7 @@ async function api(t: TestContext, limit = 500, faults = "1") {
       FAULTS: faults,
       BIND: "127.0.0.1",
       RATE_LIMIT: String(limit),
+      PUBLIC_SITE_KEY: publicSiteKey,
     },
   });
   t.after(() => {
@@ -226,6 +232,11 @@ async function api(t: TestContext, limit = 500, faults = "1") {
   await post("session");
   return post;
 }
+test("session exposes the configured public AI Connect site key", async (t) => {
+  const post = await api(t, 500, "0", "tpk_test_tablepilot");
+  const response = await post("status");
+  assert.equal((await response.json()).siteKey, "tpk_test_tablepilot");
+});
 test("100 simultaneous distinct approved intents compete for one table", async (t) => {
   const post = await api(t);
   const intents = await Promise.all(

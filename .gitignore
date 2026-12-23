@@ -1,10 +1,12 @@
 node_modules/
 public/app.js
+public/callback.js
 *.sqlite*
 *.sqlite3*
 *.db
 *.db-*
 .env*
+!.env.example
 test-results/
 playwright-report/
 coverage/

@@ -10,6 +10,8 @@ const buckets = new Map<string, { until: number; used: number }>();
 const assets = new Map([
   ["/", ["text/html", "index.html"]],
   ["/app.js", ["text/javascript", "app.js"]],
+  ["/callback.js", ["text/javascript", "callback.js"]],
+  ["/signin-callback.html", ["text/html", "signin-callback.html"]],
   ["/style.css", ["text/css", "style.css"]],
 ]);
 function consume(key: string) {
@@ -30,7 +32,7 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   try {
-    const url = req.url ?? "";
+    const url = new URL(req.url ?? "/", "http://localhost").pathname;
     const asset = assets.get(url);
     if (asset && req.method === "GET") {
       const bytes = readFileSync("public/" + asset[1]);

@@ -7,9 +7,9 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "start": "node src/server.ts",
+    "start": "node --env-file-if-exists=.env src/server.ts",
     "check": "tsc --noEmit",
-    "build": "esbuild src/browser.ts --bundle --format=esm --outfile=public/app.js",
+    "build": "esbuild src/browser.ts --bundle --format=esm --outfile=public/app.js && esbuild src/callback.ts --bundle --format=esm --outfile=public/callback.js",
     "e2e": "playwright test",
     "lab": "node --env-file-if-exists=.env src/lab.ts",
     "capture": "node scripts/capture.mjs"
